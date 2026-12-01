@@ -1132,6 +1132,114 @@ void main() {
       expect(agent?.text, isEmpty);
     });
 
+    test(
+      'oversized chronological history retains the current turn and latest replies',
+      () {
+        final turns = List.generate(
+          1025,
+          (i) => {
+            'id': 'turn-$i',
+            'status': i == 1024 ? 'inProgress' : 'completed',
+            'items': [
+              {'type': 'agentMessage', 'id': 'message-$i', 'text': 'reply-$i'},
+            ],
+          },
+        );
+        final legacy = CodexPayloadParser.parseResumedThread({
+          'thread': {'id': 'thread', 'turns': turns},
+        })!;
+        expect(legacy.thread.activeTurnId, 'turn-1024');
+        expect(legacy.timeline.first.turnId, 'turn-1');
+        expect(legacy.timeline.last.turnId, 'turn-1024');
+        expect(legacy.possiblyClipped, true);
+        final paged = CodexPayloadParser.parseTurnsPage({
+          'data': turns.reversed.toList(),
+        });
+        expect(paged.timeline, legacy.timeline);
+      },
+    );
+
+    test(
+      'history limits keep the newest items across turns and collab fan-out',
+      () {
+        final items = List.generate(
+          4100,
+          (i) => {'id': 'a-$i', 'type': 'agentMessage', 'text': 'body-$i'},
+        );
+        final page = CodexPayloadParser.parseTurnsPage({
+          'data': [
+            {
+              'id': 'latest',
+              'status': 'completed',
+              'items': [
+                {
+                  'id': 'spawn',
+                  'type': 'collabAgentToolCall',
+                  'tool': 'spawnAgent',
+                  'receiverThreadIds': ['c1', 'c2'],
+                  'status': 'completed',
+                },
+                {
+                  'id': 'wait',
+                  'type': 'collabAgentToolCall',
+                  'tool': 'wait',
+                  'agentsStates': {
+                    'c1': {'status': 'completed'},
+                  },
+                },
+                {'id': 'last-answer', 'type': 'agentMessage', 'text': 'last'},
+              ],
+            },
+            {'id': 'old', 'status': 'completed', 'items': items},
+          ],
+        });
+        expect(page.timeline.length, 4096);
+        expect(page.timeline.first.id, 'a-8');
+        expect(page.timeline.last.id, 'last-answer');
+        expect(page.timeline[4092].status, 'completed');
+        expect(page.timeline[4093].status, 'pendingInit');
+        expect(page.possiblyClipped, isTrue);
+      },
+    );
+
+    test(
+      'reports clipping only when a display row or source limit is actually lost',
+      () {
+        final items = List.generate(
+          4096,
+          (i) => {'id': 'message-$i', 'type': 'agentMessage', 'text': 'ok'},
+        );
+        final exact = CodexPayloadParser.parseTurnsPage({
+          'data': [
+            {'id': 't2', 'items': items},
+            {'id': 'empty', 'items': []},
+          ],
+        });
+        expect(exact.timeline.length, 4096);
+        expect(exact.possiblyClipped, isFalse);
+
+        final expanded = CodexPayloadParser.parseTurnsPage({
+          'data': [
+            {
+              'id': 't1',
+              'items': [
+                {
+                  'id': 'spawn',
+                  'type': 'collabAgentToolCall',
+                  'tool': 'spawnAgent',
+                  'receiverThreadIds': ['c1', 'c2'],
+                },
+                ...items.skip(1),
+              ],
+            },
+          ],
+        });
+        expect(expanded.timeline.length, 4096);
+        expect(expanded.timeline.first.id, 'collab:spawn:c2');
+        expect(expanded.possiblyClipped, isTrue);
+      },
+    );
+
     test('keeps inherited parent turns out of resumed sub-agent history', () {
       final snapshot = CodexPayloadParser.parseResumedThread(<String, Object?>{
         'thread': <String, Object?>{

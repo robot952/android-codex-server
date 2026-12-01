@@ -213,6 +213,18 @@ class _ReconnectableHost extends _FingerprintClient {
   }
 }
 
+class _GatedConnectHost extends _FingerprintClient {
+  final started = Completer<void>();
+  final release = Completer<void>();
+
+  @override
+  Future<void> connect(ServerProfile profile) async {
+    started.complete();
+    await release.future;
+    await super.connect(profile);
+  }
+}
+
 class _ChangedFingerprintClient extends _FingerprintClient {
   _ChangedFingerprintClient(this.actualFingerprint, this.connectFingerprints);
 
@@ -1613,6 +1625,52 @@ class _DeepLinkInspectionAgent extends _SubAgentNavigationAgent
 }
 
 void main() {
+  for (final fails in [false, true]) {
+    test(
+      'late SSH completion does not change another server (failure=$fails)',
+      () async {
+        final slow = _GatedConnectHost();
+        final other = _FingerprintClient();
+        final store = _MemoryProfileStore(
+          const StoredProfiles(profiles: [_firstProfile, _secondProfile]),
+        );
+        final connections = ServerConnectionManager(
+          profiledClientFactory: (p) => p.id == _firstProfile.id ? slow : other,
+        );
+        final controller = AppController(store, connections);
+        addTearDown(() async {
+          controller.dispose();
+          await connections.close();
+        });
+        final pending = controller.requestConnect(_firstProfile);
+        await slow.started.future;
+        controller.selectProfile(_secondProfile.id);
+        await _waitUntil(
+          () => controller.state.selectedProfileId == _secondProfile.id,
+        );
+        if (fails) {
+          slow.release.completeError(StateError('first connection failed'));
+        } else {
+          slow.release.complete();
+        }
+        await pending;
+        expect(controller.state.selectedProfileId, _secondProfile.id);
+        expect(controller.state.screen, AppScreen.servers);
+        expect(controller.state.error, isNull);
+        expect(controller.state.loading, isFalse);
+        expect(
+          connections.states[_firstProfile.id]?.phase,
+          fails ? ConnectionPhase.failed : ConnectionPhase.connected,
+        );
+        expect(
+          controller.backgroundConnectionIntent.hostProfileIds.contains(
+            _firstProfile.id,
+          ),
+          !fails,
+        );
+      },
+    );
+  }
   group('conversation deep link', () {
     test(
       'old child outside first page is inspected and never resumed as writer',

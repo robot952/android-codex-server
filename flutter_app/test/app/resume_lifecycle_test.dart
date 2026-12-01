@@ -144,7 +144,24 @@ void main() {
     agent.counts.single.complete(47);
     await Future<void>.delayed(Duration.zero);
     expect(controller.activeThreadListTotal, isNull);
+    expect(controller.activeThreadListHasMore, isFalse);
   });
+
+  test(
+    'failed refresh retains pagination for the visible server list',
+    () async {
+      final agent = _CountedResumeAgent(threads: const [_threadA]);
+      final controller = (await _createHarness(agent)).controller;
+      await _waitUntil(() => agent.counts.isNotEmpty);
+      agent.counts.single.complete(47);
+      agent.failRefresh = true;
+      await controller.refreshThreads();
+      expect(controller.state.threads, [_threadA]);
+      expect(controller.activeThreadListHasMore, isTrue);
+      await controller.loadMoreThreads();
+      expect(controller.state.threads.map((t) => t.id), contains(_threadB.id));
+    },
+  );
 
   test(
     'a refreshed list rejects an old page even with the same cursor',
@@ -2748,10 +2765,13 @@ class _CountedResumeAgent extends _ResumeAgent
   final searches = <String?>[];
   String? pageSearch;
   Completer<AgentThreadPage>? pageGate;
+  bool failRefresh = false;
 
   @override
-  Future<AgentThreadPage> listThreads({String? searchTerm}) async =>
-      AgentThreadPage(threads: threads, nextCursor: 'next');
+  Future<AgentThreadPage> listThreads({String? searchTerm}) async {
+    if (failRefresh) throw StateError('刷新失败');
+    return AgentThreadPage(threads: threads, nextCursor: 'next');
+  }
 
   @override
   Future<int?> countThreads({String? searchTerm}) {

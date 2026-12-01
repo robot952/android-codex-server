@@ -15,6 +15,53 @@ void main() {
     expect(isContextCompactionSummary('正常的英文回复'), isFalse);
   });
 
+  test('quoting compaction guidance does not delete user or tool messages', () {
+    const text =
+        'Why would this cause the model to be less accurate? '
+        'Why should I start a new thread?';
+    final rows = normalizeTimelineEntriesForDisplay([
+      const TimelineEntry(id: 'q', kind: TimelineKind.userMessage, text: text),
+      const TimelineEntry(id: 'log', kind: TimelineKind.notice, text: text),
+    ]);
+    expect(rows.map((row) => row.id), ['q', 'log']);
+    expect(rows.map((row) => row.text), [text, text]);
+  });
+
+  test('a streaming tail reuses every unchanged normalized message', () {
+    final history = List.generate(
+      1000,
+      (i) => TimelineEntry(
+        id: '$i',
+        kind: TimelineKind.agentMessage,
+        text: '<think>draft</think>答复 $i',
+      ),
+    );
+    final cache = TimelineDisplayCache();
+    final before = cache.normalize(history);
+    final after = cache.normalize([
+      ...history.take(history.length - 1),
+      history.last.copyWith(text: '<think>draft</think>流式新增'),
+    ]);
+    expect(before.every((row) => !row.text.contains('draft')), isTrue);
+    expect(
+      [
+        for (var i = 0; i < after.length; i++)
+          if (!identical(before[i], after[i])) i,
+      ],
+      [999],
+    );
+    expect(after.last.text, '流式新增');
+    final hidden = history.first.copyWith(text: '<think>partial');
+    expect(
+      cache.normalize([hidden, history[1], hidden]).single,
+      same(before[1]),
+    );
+    expect(cache.normalize([history[1], history[0]]), [
+      same(before[1]),
+      same(before[0]),
+    ]);
+  });
+
   test('normalizes provider thinking tags across timeline entry kinds', () {
     final entries = normalizeTimelineEntriesForDisplay(const <TimelineEntry>[
       TimelineEntry(

@@ -1223,7 +1223,11 @@ abstract final class CodexPayloadParser {
         ? const <Object?>[]
         : _asList(initialPage['data'], maxItems: _maxTimelineTurns);
     final turns = pageTurns.isEmpty
-        ? _asList(rawThread['turns'], maxItems: _maxTimelineTurns)
+        ? _asList(
+            rawThread['turns'],
+            maxItems: _maxTimelineTurns,
+            fromEnd: true,
+          )
         : pageTurns.reversed.toList(growable: false);
     final subAgentCreatedAt = _subAgentCreatedAt(rawThread);
     final subAgentThreadId = _isSubAgentThread(rawThread)
@@ -1260,17 +1264,17 @@ abstract final class CodexPayloadParser {
     final activeTurnStartedAtMillis = _normalizeEpochMillis(
       _firstInt(activeTurn, const <String>['startedAt', 'started_at']),
     );
-    final timeline = parseTimeline(
+    final parsed = _parseTimeline(
       hydratedThread,
       itemProjection: itemProjection,
     );
     return CodexThreadSnapshot(
       thread: thread,
-      timeline: timeline,
+      timeline: parsed.rows,
       possiblyClipped: _historyPossiblyClipped(
         pageTurns.isEmpty ? rawThread['turns'] : initialPage?['data'],
         visibleTurns,
-        timeline,
+        parsed.droppedRows,
       ),
       nextTurnsCursor: nextTurnsCursor.isEmpty || reachedInheritedHistory
           ? null
@@ -1306,7 +1310,7 @@ abstract final class CodexPayloadParser {
     );
     final reachedInheritedHistory = visibleTurns.length != rawTurns.length;
     final turns = visibleTurns.reversed.toList(growable: false);
-    final timeline = parseTimeline({
+    final parsed = _parseTimeline({
       'turns': turns,
     }, itemProjection: itemProjection);
     final nextCursor = _firstString(root, const <String>[
@@ -1314,11 +1318,11 @@ abstract final class CodexPayloadParser {
       'next_cursor',
     ], marker: '').trim();
     return CodexTurnsPage(
-      timeline: timeline,
+      timeline: parsed.rows,
       possiblyClipped: _historyPossiblyClipped(
         root['data'] ?? root['turns'] ?? root['items'],
         visibleTurns,
-        timeline,
+        parsed.droppedRows,
       ),
       nextCursor: nextCursor.isEmpty || reachedInheritedHistory
           ? null
@@ -1440,8 +1444,18 @@ abstract final class CodexPayloadParser {
   static List<TimelineEntry> parseTimeline(
     Map<String, Object?> thread, {
     bool itemProjection = false,
+  }) => _parseTimeline(thread, itemProjection: itemProjection).rows;
+
+  static ({List<TimelineEntry> rows, bool droppedRows}) _parseTimeline(
+    Map<String, Object?> thread, {
+    required bool itemProjection,
   }) {
-    final result = <TimelineEntry>[];
+    // Walk newest-first so the bounded view always includes the latest turn.
+    // Replay collab state updates in chronological order once the retained
+    // rows are known: a wait updates earlier spawn rows, never later ones.
+    final newestFirst = <TimelineEntry>[];
+    final updates = <(Map<String, Object?>, String, int)>[];
+    var droppedRows = false;
     final source = _asObjectMap(thread['source']);
     final subAgent = _asObjectMap(source?['subAgent'] ?? source?['sub_agent']);
     final spawn = _asObjectMap(subAgent?['thread_spawn']);
@@ -1454,11 +1468,10 @@ abstract final class CodexPayloadParser {
         : _firstString(spawn ?? const {}, const [
             'parent_thread_id',
           ], marker: '');
-    for (final turnValue in _asList(
-      thread['turns'],
-      maxItems: _maxTimelineTurns,
-    )) {
-      if (result.length >= _maxTimelineEntries) break;
+    final rawTurns = thread['turns'];
+    if (rawTurns is! List) return (rows: const [], droppedRows: false);
+    turns:
+    for (final turnValue in rawTurns.reversed.take(_maxTimelineTurns)) {
       final turn = _asObjectMap(turnValue);
       if (turn == null) continue;
       // Older item projections invented "completed" for every historic
@@ -1478,19 +1491,19 @@ abstract final class CodexPayloadParser {
         'id',
         'turnId',
       ], marker: '');
-      for (final itemValue in _asList(
-        turn['items'],
-        maxItems: _maxTimelineItemsPerTurn,
+      final rawItems = turn['items'];
+      if (rawItems is! List) continue;
+      for (final itemValue in rawItems.reversed.take(
+        _maxTimelineItemsPerTurn,
       )) {
-        if (result.length >= _maxTimelineEntries) break;
         final item = _asObjectMap(itemValue);
         if (item == null) continue;
-        if (_firstString(item, const <String>['type']) ==
-            'collabAgentToolCall') {
-          _applySubAgentStates(result, item, turnId);
-        }
-        result.addAll(
-          parseItems(item, turnId: turnId, historical: true)
+        final entries = parseItems(item, turnId: turnId, historical: true);
+        final remaining = _maxTimelineEntries - newestFirst.length;
+        droppedRows = entries.length > remaining;
+        newestFirst.addAll(
+          entries.reversed
+              .take(remaining)
               .map(
                 (entry) =>
                     parentId.isNotEmpty &&
@@ -1511,14 +1524,35 @@ abstract final class CodexPayloadParser {
                 (entry) => turnStatus.isEmpty
                     ? entry
                     : entry.copyWith(turnStatus: turnStatus),
-              )
-              .take(_maxTimelineEntries - result.length),
+              ),
         );
+        if (item['type'] == 'collabAgentToolCall') {
+          updates.add((item, turnId, newestFirst.length));
+        }
+        if (droppedRows) break turns;
       }
     }
     // A parent may finish while its children continue in the background.
     // Only child notifications and collaboration states establish child status.
-    return List<TimelineEntry>.unmodifiable(result);
+    if (updates.isEmpty) {
+      return (
+        rows: List.unmodifiable(newestFirst.reversed),
+        droppedRows: droppedRows,
+      );
+    }
+    final result = newestFirst.reversed.toList(growable: false);
+    for (final (item, turnId, countFromEnd) in updates.reversed) {
+      _applySubAgentStates(
+        result,
+        item,
+        turnId,
+        endExclusive: result.length - countFromEnd,
+      );
+    }
+    return (
+      rows: List<TimelineEntry>.unmodifiable(result),
+      droppedRows: droppedRows,
+    );
   }
 
   /// One collaboration call can target several independently running children.
@@ -2065,10 +2099,9 @@ final class CodexTurnsPage {
 bool _historyPossiblyClipped(
   Object? rawTurns,
   List<Object?> visibleTurns,
-  List<TimelineEntry> timeline,
+  bool droppedRows,
 ) {
-  if (rawTurns is List && rawTurns.length > _maxTimelineTurns ||
-      timeline.length >= _maxTimelineEntries) {
+  if (droppedRows || rawTurns is List && rawTurns.length > _maxTimelineTurns) {
     return true;
   }
   for (final turn in visibleTurns) {
@@ -2130,12 +2163,16 @@ Map<String, Object?>? _asObjectMap(Object? value) {
 
 int? _strictInt(Object? value) => value is int ? value : null;
 
-List<Object?> _asList(Object? value, {int maxItems = _maxPayloadListItems}) {
+List<Object?> _asList(
+  Object? value, {
+  int maxItems = _maxPayloadListItems,
+  bool fromEnd = false,
+}) {
   if (value is! List || maxItems <= 0) return const <Object?>[];
   final length = value.length < maxItems ? value.length : maxItems;
   return List<Object?>.generate(
     length,
-    (index) => value[index],
+    (index) => value[(fromEnd ? value.length - length : 0) + index],
     growable: false,
   );
 }
@@ -2585,8 +2622,9 @@ bool _isActiveSubAgentStatus(String status) =>
 void _applySubAgentStates(
   List<TimelineEntry> entries,
   Map<String, Object?> collabItem,
-  String turnId,
-) {
+  String turnId, {
+  required int endExclusive,
+}) {
   final rawStates = _asObjectMap(
     collabItem['agentsStates'] ?? collabItem['agents_states'],
   );
@@ -2602,7 +2640,7 @@ void _applySubAgentStates(
     }
   }
   if (states.isEmpty) return;
-  for (var index = 0; index < entries.length; index++) {
+  for (var index = 0; index < endExclusive; index++) {
     final entry = entries[index];
     if (entry.kind != TimelineKind.subAgent ||
         (turnId.isNotEmpty && entry.turnId != turnId)) {

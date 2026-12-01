@@ -151,6 +151,7 @@ class ThreadSessionCache {
           break;
         }
       }
+      if (latestParentTurn == null) continue;
       var timelineChanged = false;
       final timeline = snapshot.timeline
           .map((item) {
@@ -236,7 +237,9 @@ class ThreadSessionCache {
     String threadId,
   ) {
     final latest = _touch(_contextUsages, threadId);
-    return latest == null ? snapshot : snapshot.copyWith(tokenUsage: latest);
+    return latest == null || latest == snapshot.tokenUsage
+        ? snapshot
+        : snapshot.copyWith(tokenUsage: latest);
   }
 
   void _removeSnapshot(String threadId, {bool invalidate = true}) {
@@ -261,6 +264,7 @@ class ThreadSessionCache {
         thread.modelProvider.length +
         thread.status.length +
         thread.cliVersion.length +
+        (thread.activeTurnId?.length ?? 0) +
         (nextTurnsCursor?.length ?? 0);
     result += estimateTimelineWeightChars(timeline);
     return result;
@@ -298,11 +302,14 @@ int estimateTimelineWeightChars(List<TimelineEntry> timeline) {
         entry.text.length +
         entry.status.length +
         entry.command.length +
+        (entry.commandAction?.target.length ?? 0) +
+        (entry.commandAction?.query.length ?? 0) +
         entry.cwd.length +
         entry.output.length +
         entry.turnId.length +
         entry.turnStatus.length +
         entry.agentMessagePhase.length +
+        entry.detailsItemId.length +
         entry.subAgentPath.length +
         entry.subAgentThreadId.length +
         entry.subAgentActivity.length;
@@ -320,6 +327,15 @@ int estimateTimelineWeightChars(List<TimelineEntry> timeline) {
           attachment.name.length +
           attachment.remotePath.length +
           attachment.mimeType.length;
+    }
+    for (final question in entry.questions) {
+      result +=
+          question.id.length +
+          question.header.length +
+          question.question.length;
+      for (final option in question.options) {
+        result += option.label.length + option.description.length;
+      }
     }
   }
   return result;

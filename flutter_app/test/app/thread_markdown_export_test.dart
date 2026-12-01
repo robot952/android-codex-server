@@ -120,6 +120,79 @@ void main() {
     expect(visibleRestriction, contains(hidden.text));
   });
 
+  test(
+    'projected row uses native detail identity and deduplicates a full overlap',
+    () async {
+      final preview = reply.copyWith(
+        id: 'local-preview',
+        detailsItemId: 'native-id',
+      );
+      final body = reply.copyWith(
+        id: 'native-id',
+        detailsItemId: '',
+        text: '**完整回复**',
+      );
+      final result = await runExport(
+        AgentSession(thread: thread, timeline: [preview], nextTurnsCursor: 'p'),
+        older: (_) async => AgentTurnsPage(timeline: [question, body]),
+        details: (_) async => AgentHistoryDetails([body]),
+      );
+      expect(result, '# 演示\n\n## 用户\n\n第一问\n\n## 助手\n\n**完整回复**');
+    },
+  );
+
+  test(
+    'a hidden aliased reply stays hidden and a changing detail aborts export',
+    () async {
+      final preview = reply.copyWith(
+        id: 'local-preview',
+        detailsItemId: 'native-id',
+      );
+      final body = reply.copyWith(
+        id: 'native-id',
+        detailsItemId: '',
+        text: '旧正文',
+      );
+      final hidden = CodexPayloadParser.parseItem({
+        'id': 'local-preview',
+        'type': 'agentMessage',
+        'moderation': {
+          'display': {'mode': 'hide', 'version': 1},
+        },
+      }, turnId: 'one')!;
+      final session = AgentSession(thread: thread, timeline: [preview]);
+      var restrictionArrived = false;
+      final result = await runExport(
+        session,
+        details: (_) async {
+          restrictionArrived = true;
+          return AgentHistoryDetails([body]);
+        },
+        restricted: () => restrictionArrived ? [hidden] : [],
+      );
+      expect(result, contains(hidden.text));
+      expect(result, isNot(contains(body.text)));
+      await expectLater(
+        runExport(
+          session,
+          details: (_) async => AgentHistoryDetails(
+            [body],
+            notifications: const [
+              CodexRpcNotification(
+                generation: 1,
+                method: 'item/completed',
+                params: {},
+                raw: {},
+                isKnown: true,
+              ),
+            ],
+          ),
+        ),
+        throwsStateError,
+      );
+    },
+  );
+
   test('只复制子会话自己的消息，在父历史边界停止', () async {
     final result = await runExport(
       AgentSession(

@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.218+350，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.219+351，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -1651,6 +1651,8 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
 | 会话 | 新建、搜索、刷新、重进缓存、180 秒恢复、历史下拉分页和运行转圈不串服务器/Agent |
 | Work | 发送/流式输出/停止、审批和 user-input、权限切换、模型/草稿恢复、上下文缓存、压缩/回退/归档/重命名/审查/目标 |
 | 会话复制 | 右上角「复制」子菜单可复制当前会话的深度链接，或按时间顺序导出用户和助手的 Markdown 正文。按需只读加载历史与完整正文；读取失败或超过剪贴板上限不复制残缺内容。原有本轮回复复制按钮仍只复制该轮回复 |
+| 长历史与流式展示 | Codex 历史超过既有解析上限时保留最近部分；正好达到行数上限不算丢行。未变的不可变消息复用显示解析，行键与索引随历史更新，不随输入框或计数器更新重建；用户引用压缩提示仍显示 |
+| 网络切换与分页 | 慢 SSH 连接完成后不得选择回旧服务器；同一 Agent 连接刷新列表失败，保留旧列表及游标。断线使原游标失效 |
 | 会话深度链接 | Android 可打开 `asdb-agent://conversation/<profileId>/<agent>/<threadId>`；使用本机已有服务器配置，不包含地址、账号或密钥，不是公共分享。未连接需先确认；无对应配置不创建配置、不猜测服务器 |
 | 附件 | 图片/文件多选、大小/数量限制、上传中状态、部分失败、移除、纯附件发送、发送失败恢复和切换会话隔离 |
 | 图片/Markdown/文件 | “查看了图片”和远程图片链接可直接预览；HTTP/HTTPS Markdown/裸链接蓝色、可复制且点击先确认；其他远程文件链接使用 SAF 流式保存，取消/失败不留半成品 |

@@ -64,6 +64,51 @@ void main() {
     expect(second.get('shared')?.thread.title, 'second');
   });
 
+  test('a hit with unchanged context usage reuses the immutable snapshot', () {
+    final cache = ThreadSessionCache();
+    final rows = [entry('m', 'first')];
+    cache.put(
+      thread('one'),
+      rows,
+      tokenUsage: const TokenUsage(modelContextWindow: 1000),
+    );
+    rows.clear();
+    final fresh = cache.get('one')!;
+    expect(fresh.timeline.single.text, 'first');
+    expect(identical(fresh, cache.getStale('one')), isTrue);
+  });
+
+  test(
+    'nested questions, search strings and lazy IDs count towards cache budget',
+    () {
+      final cache = ThreadSessionCache(maxWeightChars: 80);
+      final big = 'z' * 100;
+      final base = entry('one', '');
+      for (final row in [
+        base.copyWith(
+          questions: [
+            InputQuestion(
+              id: 'q',
+              header: '',
+              question: '',
+              options: [InputOption(label: 'a', description: big)],
+            ),
+          ],
+        ),
+        base.copyWith(
+          commandAction: CommandAction(
+            kind: CommandActionKind.search,
+            query: big,
+          ),
+        ),
+        base.copyWith(detailsItemId: big),
+      ]) {
+        cache.put(thread('one'), [row]);
+        expect(cache.getStale('one'), isNull);
+      }
+    },
+  );
+
   test('oversized update removes stale history and invalidates live reuse', () {
     final cache = ThreadSessionCache(maxWeightChars: 80, maxEntries: 1);
     cache.put(thread('one'), [entry('message', 'before')]);

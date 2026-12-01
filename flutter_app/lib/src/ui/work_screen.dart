@@ -107,8 +107,13 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
   int? _syncedComposerClearNonce;
   int? _timelineSignature;
   List<TimelineEntry>? _displayTimelineSource;
-  List<TimelineEntry> _displayTimeline = const [];
+  final _displayCache = TimelineDisplayCache();
   List<TimelineRenderRow> _displayTimelineRows = const [];
+  String? _rowThreadId;
+  List<Key> _rowKeys = const [];
+  Map<Key, int> _sourceIndexByRowKey = const {};
+  String? _latestFileChangeId;
+  bool _onlyAgentActivity = false;
   Map<int, String> _turnEnds = const {};
   double _lastBottomInset = 0;
   String? _viewportThreadId;
@@ -180,7 +185,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         ? '返回上级会话'
         : '返回会话列表';
     _syncDraft(state);
-    _syncDisplayTimeline(state.timeline);
+    _syncDisplayTimeline(state.timeline, state.activeThread?.id);
     _syncViewport(state, MediaQuery.viewInsetsOf(context).bottom);
     final thread = state.activeThread;
     if (thread == null) {
@@ -339,8 +344,10 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
               Expanded(
                 child: _Transcript(
                   state: state,
-                  entries: _displayTimeline,
                   rows: _displayTimelineRows,
+                  rowKeys: _rowKeys,
+                  sourceIndexByRowKey: _sourceIndexByRowKey,
+                  latestFileChangeId: _latestFileChangeId,
                   turnEnds: _turnEnds,
                   showTurnActions:
                       state.activeAgent == AgentKind.codex &&
@@ -1289,19 +1296,44 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     );
   }
 
-  void _syncDisplayTimeline(List<TimelineEntry> timeline) {
+  void _syncDisplayTimeline(List<TimelineEntry> timeline, String? threadId) {
     // Freezed's list view preserves the source list's identity equality. Input,
     // loading and viewport updates can therefore reuse display parsing without
     // walking every historical message again. Timeline updates replace the list.
-    if (_displayTimelineSource == timeline) return;
+    if (_displayTimelineSource == timeline && _rowThreadId == threadId) return;
     _displayTimelineSource = timeline;
-    _displayTimeline = normalizeTimelineEntriesForDisplay(timeline);
-    _displayTimelineRows = _displayTimeline.toTimelineRenderRows();
+    _rowThreadId = threadId;
+    _displayTimelineRows = _displayCache
+        .normalize(timeline)
+        .toTimelineRenderRows();
     // Pagination can reveal more *items of the same turn*. Anchor its single
     // action to the last visible render row by protocol ID, never page index.
     final lastRowByTurn = <String, int>{};
+    final rowKeys = <Key>[];
+    final sourceIndexByRowKey = <Key, int>{};
+    final occurrences = <String, int>{};
+    var hasAgentActivity = false;
+    var hasOtherRows = false;
+    _latestFileChangeId = null;
     for (var i = 0; i < _displayTimelineRows.length; i++) {
-      final turnId = switch (_displayTimelineRows[i]) {
+      final row = _displayTimelineRows[i];
+      final base = '$threadId:${row.stableKey}';
+      final occurrence = occurrences[base] ?? 0;
+      occurrences[base] = occurrence + 1;
+      final rowKey = ValueKey('$base:$occurrence');
+      rowKeys.add(rowKey);
+      sourceIndexByRowKey[rowKey] = i;
+      if (row is SubAgentTimelineRenderRow) {
+        hasAgentActivity = true;
+      } else if (row is! TimelineEntryRenderRow ||
+          row.entry.kind != TimelineKind.notice) {
+        hasOtherRows = true;
+      }
+      if (row is TimelineEntryRenderRow &&
+          row.entry.kind == TimelineKind.fileChange) {
+        _latestFileChangeId = row.entry.id;
+      }
+      final turnId = switch (row) {
         TimelineEntryRenderRow(:final entry) => entry.turnId,
         SubAgentTimelineRenderRow(:final entries) => entries.last.turnId,
         CommandTimelineRenderRow(:final entries) => entries.last.turnId,
@@ -1311,6 +1343,9 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     _turnEnds = {
       for (final item in lastRowByTurn.entries) item.value: item.key,
     };
+    _rowKeys = rowKeys;
+    _sourceIndexByRowKey = sourceIndexByRowKey;
+    _onlyAgentActivity = hasAgentActivity && !hasOtherRows;
   }
 
   void _syncViewport(AppUiState state, double bottomInset) {
@@ -1386,16 +1421,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         // transcript bottom so the page does not look like it stopped
         // rendering halfway through.
         final activityOnly =
-            _displayTimeline.isNotEmpty &&
-            _displayTimeline.any(
-              (entry) => entry.kind == TimelineKind.subAgent,
-            ) &&
-            _displayTimeline.every(
-              (entry) =>
-                  entry.kind == TimelineKind.subAgent ||
-                  entry.kind == TimelineKind.notice,
-            ) &&
-            current.aggregateDiff.trim().isEmpty;
+            _onlyAgentActivity && current.aggregateDiff.trim().isEmpty;
         final targetGap = activityOnly
             ? 0.0
             : position.viewportDimension > itemsExtent
@@ -2714,8 +2740,10 @@ class _ApprovalPanelState extends State<_ApprovalPanel> {
 class _Transcript extends StatelessWidget {
   const _Transcript({
     required this.state,
-    required this.entries,
     required this.rows,
+    required this.rowKeys,
+    required this.sourceIndexByRowKey,
+    required this.latestFileChangeId,
     required this.turnEnds,
     required this.showTurnActions,
     required this.showFork,
@@ -2744,8 +2772,10 @@ class _Transcript extends StatelessWidget {
   });
 
   final AppUiState state;
-  final List<TimelineEntry> entries;
   final List<TimelineRenderRow> rows;
+  final List<Key> rowKeys;
+  final Map<Key, int> sourceIndexByRowKey;
+  final String? latestFileChangeId;
   final Map<int, String> turnEnds;
   final bool Function(String)? showTurnActions;
   final bool showFork;
@@ -2779,13 +2809,6 @@ class _Transcript extends StatelessWidget {
         !state.loading &&
         (state.isThreadReadOnly ||
             (!state.submitting && state.approvalQueue.isEmpty));
-    String? latestFileChangeId;
-    for (final entry in entries.reversed) {
-      if (entry.kind == TimelineKind.fileChange) {
-        latestFileChangeId = entry.id;
-        break;
-      }
-    }
     Widget buildRow(TimelineRenderRow row, {Widget? leadingActions}) =>
         switch (row) {
           TimelineEntryRenderRow(:final entry) => _TimelineCard(
@@ -2860,17 +2883,6 @@ class _Transcript extends StatelessWidget {
       ],
     );
 
-    final rowKeys = <Key>[];
-    final rowKeyCounts = <String, int>{};
-    for (final row in rows) {
-      final baseKey = '${state.activeThread?.id}:${row.stableKey}';
-      final occurrence = rowKeyCounts.update(
-        baseKey,
-        (count) => count + 1,
-        ifAbsent: () => 0,
-      );
-      rowKeys.add(ValueKey('$baseKey:$occurrence'));
-    }
     final trailingItems = <Widget>[];
     if (state.aggregateDiff.trim().isNotEmpty) {
       final aggregate = FileChange(
@@ -2912,16 +2924,8 @@ class _Transcript extends StatelessWidget {
       ),
     );
     final itemCount = rows.length + trailingItems.length;
-    final itemKeys = <Key>[
-      ...rowKeys,
-      for (final item in trailingItems) item.key!,
-    ];
 
     Widget buildItemsSliver() {
-      final keyToIndex = <Key, int>{
-        for (var index = 0; index < itemCount; index += 1)
-          itemKeys[index]: itemCount - index - 1,
-      };
       return SliverPadding(
         key: transcriptItemsSliverKey,
         padding: const EdgeInsets.only(
@@ -2949,7 +2953,9 @@ class _Transcript extends StatelessWidget {
                   ? actionsAt(sourceIndex - 1)
                   : null;
               return Padding(
-                key: itemKeys[sourceIndex],
+                key: sourceIndex < rows.length
+                    ? rowKeys[sourceIndex]
+                    : trailingItems[sourceIndex - rows.length].key,
                 padding: EdgeInsets.only(
                   bottom: index == 0 || isProcessing
                       ? 0
@@ -2980,7 +2986,12 @@ class _Transcript extends StatelessWidget {
               );
             },
             childCount: itemCount,
-            findChildIndexCallback: (childKey) => keyToIndex[childKey],
+            findChildIndexCallback: (key) {
+              final source = sourceIndexByRowKey[key];
+              if (source != null) return itemCount - source - 1;
+              final tail = trailingItems.indexWhere((item) => item.key == key);
+              return tail < 0 ? null : trailingItems.length - tail - 1;
+            },
           ),
         ),
       );
@@ -3015,7 +3026,7 @@ class _Transcript extends StatelessWidget {
     );
     return Stack(
       children: [
-        if (entries.isEmpty && !state.loading && !showTiming)
+        if (rows.isEmpty && !state.loading && !showTiming)
           const Center(child: Text('暂无消息')),
         Positioned.fill(
           child: IgnorePointer(

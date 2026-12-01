@@ -23,19 +23,40 @@ final RegExp _thinkingTagPattern = RegExp(
 /// retain their content but do not expose the raw tags.
 List<TimelineEntry> normalizeTimelineEntriesForDisplay(
   Iterable<TimelineEntry> entries,
-) {
-  final result = <TimelineEntry>[];
-  for (final entry in entries) {
-    if (isContextCompactionSummary(entry.text)) continue;
-    final normalized = switch (entry.kind) {
-      TimelineKind.agentMessage => _normalizeAgentMessage(entry),
-      TimelineKind.reasoning => _normalizeReasoning(entry),
-      TimelineKind.userMessage => _normalizeQuestionReply(entry),
-      _ => entry,
-    };
-    if (normalized != null) result.add(normalized);
+) => List<TimelineEntry>.unmodifiable([
+  for (final entry in entries) ?_normalizeEntry(entry),
+]);
+
+TimelineEntry? _normalizeEntry(TimelineEntry entry) => switch (entry.kind) {
+  TimelineKind.agentMessage =>
+    isContextCompactionSummary(entry.text)
+        ? null
+        : _normalizeAgentMessage(entry),
+  TimelineKind.reasoning => _normalizeReasoning(entry),
+  TimelineKind.userMessage => _normalizeQuestionReply(entry),
+  _ => entry,
+};
+
+/// Per-page, weak identity cache. Stream deltas replace immutable entries;
+/// an edit with the same protocol ID is therefore always normalized afresh.
+/// Detached items are not retained by this cache. A record distinguishes
+/// a cached hidden row from a cache miss.
+class TimelineDisplayCache {
+  final _cache = Expando<(TimelineEntry?,)>('normalized timeline entry');
+
+  List<TimelineEntry> normalize(Iterable<TimelineEntry> entries) =>
+      List<TimelineEntry>.unmodifiable([
+        for (final entry in entries) ?_cached(entry),
+      ]);
+
+  TimelineEntry? _cached(TimelineEntry entry) {
+    if (entry.kind != TimelineKind.agentMessage &&
+        entry.kind != TimelineKind.userMessage &&
+        entry.kind != TimelineKind.reasoning) {
+      return entry;
+    }
+    return (_cache[entry] ??= (_normalizeEntry(entry),)).$1;
   }
-  return List<TimelineEntry>.unmodifiable(result);
 }
 
 TimelineEntry _normalizeQuestionReply(TimelineEntry entry) {

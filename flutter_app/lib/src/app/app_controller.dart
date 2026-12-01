@@ -920,6 +920,12 @@ class AppController extends StateNotifier<AppUiState> {
     state = state.copyWith(
       selectedProfileId: profileId,
       connection: connection,
+      loading: preserveActiveThread
+          ? state.loading
+          : connection.phase == ConnectionPhase.connecting ||
+                connection.phase == ConnectionPhase.probing ||
+                (connection.phase == ConnectionPhase.connected &&
+                    state.agentLoadingStates[key] == true),
       activeAgent: agent,
       activeAgentCapabilities: _connectedCapabilities(key),
       approvalMode: profile.approvalMode,
@@ -1011,7 +1017,9 @@ class AppController extends StateNotifier<AppUiState> {
         _stageFingerprintConfirmation(profile, fingerprint);
       } catch (error) {
         if (_cancelledConnectionProfiles.remove(profile.id)) return;
-        _setError(error, '读取 SSH 指纹失败');
+        if (_isSelectedConnectionProfile(profile)) {
+          _setError(error, '读取 SSH 指纹失败');
+        }
       }
       return;
     }
@@ -1089,15 +1097,25 @@ class AppController extends StateNotifier<AppUiState> {
       connectionKind,
       'connect_requested profile=${profile.id}',
     );
-    state = state.copyWith(loading: true, error: null);
+    if (_isSelectedConnectionProfile(profile)) {
+      state = state.copyWith(loading: true, error: null);
+    }
     try {
       await _connections.connect(profile);
-      if (!mounted) return;
-      _retainedHostConnections.add(profile.id);
+      if (!mounted || _connections.connectedLease(profile) == null) return;
+      final newlyRetained = _retainedHostConnections.add(profile.id);
       _diagnostics.info(
         connectionKind,
         'connect_success profile=${profile.id}',
       );
+      // Keep the host connection in the background without changing screens
+      // if the user selected a different server while SSH was connecting.
+      if (!_isSelectedConnectionProfile(profile)) {
+        // The SSH state event may precede retention; notify the foreground
+        // service of the updated intent without touching the active screen.
+        if (newlyRetained) state = state.copyWith();
+        return;
+      }
       state = state.copyWith(
         selectedProfileId: profile.id,
         connection:
@@ -1126,9 +1144,7 @@ class AppController extends StateNotifier<AppUiState> {
         error,
         stack,
       );
-      if (!_stageFingerprintConfirmation(profile, error.actual) && mounted) {
-        state = state.copyWith(loading: false);
-      }
+      _stageFingerprintConfirmation(profile, error.actual);
     } catch (error, stack) {
       if (_cancelledConnectionProfiles.remove(profile.id)) return;
       _diagnostics.warn(
@@ -1137,12 +1153,21 @@ class AppController extends StateNotifier<AppUiState> {
         error,
         stack,
       );
-      _setError(
-        error,
-        isLocalWindowsProfile(profile) ? '本机 Host 连接失败' : 'SSH 连接失败',
-      );
+      if (_isSelectedConnectionProfile(profile)) {
+        _setError(
+          error,
+          isLocalWindowsProfile(profile) ? '本机 Host 连接失败' : 'SSH 连接失败',
+        );
+      }
     }
   }
+
+  bool _isSelectedConnectionProfile(ServerProfile profile) =>
+      mounted &&
+      state.selectedProfileId == profile.id &&
+      state.profiles.any(
+        (p) => p.id == profile.id && p.hasSameConnectionIdentity(profile),
+      );
 
   Future<void> disconnectProfile(String profileId) async {
     _forgetRetainedConnection(profileId);
@@ -6932,8 +6957,9 @@ class AppController extends StateNotifier<AppUiState> {
       timing.finish(status: TimingStatus.stale);
       return;
     }
-    _agentThreadCursorSearches[key] = '';
-    _agentThreadNextCursors[key] = null;
+    // The cursor belongs to the last successful list. Replace both together
+    // below; a transient refresh failure must leave the visible page usable.
+    // Revision/search checks already invalidate in-flight older-page results.
     if (!silent) _setAgentLoading(key, true);
     try {
       // Refreshing an already connected lane must not run a runtime operation:
@@ -7991,6 +8017,10 @@ class AppController extends StateNotifier<AppUiState> {
       if (previousPhase == nextPhase) continue;
       if (previousPhase == ConnectionPhase.connected &&
           nextPhase != ConnectionPhase.connected) {
+        // Cursor preservation on a failed refresh only applies to that live
+        // connection. A replacement app-server may not recognize old cursors.
+        _agentThreadNextCursors.remove(key);
+        _agentThreadCursorSearches.remove(key);
         _pauseMessageQueuesForLane(key, '连接已中断，重连后点击“引导”发送');
       }
       _diagnostics.info(

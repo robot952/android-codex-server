@@ -202,6 +202,65 @@ Future<void> _tapLiveHeader(WidgetTester tester, Finder header) async {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  testWidgets(
+    'footer changes reuse row keys and rebase reversed child indices',
+    (tester) async {
+      final manager = ServerConnectionManager();
+      final controller = _LayoutController(_MemoryStore(), manager);
+      addTearDown(manager.close);
+      const row = TimelineEntry(
+        id: 'dup',
+        kind: TimelineKind.agentMessage,
+        text: '正文',
+      );
+      const original = AppUiState(
+        screen: AppScreen.work,
+        activeThread: AgentThread(id: 'thread', title: '对话'),
+        timeline: [row, row],
+      );
+      controller.showState(original);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appControllerProvider.overrideWith((ref) => controller)],
+          child: MaterialApp(
+            theme: buildCodexTheme(),
+            home: const WorkScreen(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      Key rowKey(int n) {
+        final key = ValueKey(
+          '${original.activeThread!.id}:entry::TimelineKind.agentMessage:dup:$n',
+        );
+        return tester.widget<Padding>(find.byKey(key)).key!;
+      }
+
+      int? indexOf(Key key) => tester
+          .widgetList<SliverList>(find.bySubtype<SliverList>())
+          .map((sliver) => sliver.delegate)
+          .whereType<SliverChildBuilderDelegate>()
+          .firstWhere(
+            (delegate) => delegate.findChildIndexCallback?.call(key) != null,
+          )
+          .findChildIndexCallback!(key);
+      final first = rowKey(0);
+      final second = rowKey(1);
+      expect(indexOf(second), indexOf(first)! - 1);
+      final before = indexOf(first)!;
+      controller.showState(
+        original.copyWith(aggregateDiff: 'diff --git a/a b/a'),
+      );
+      await tester.pumpAndSettle();
+      expect(rowKey(0), same(first));
+      expect(rowKey(1), same(second));
+      expect(indexOf(first), before + 1);
+      expect(indexOf(const ValueKey('aggregate-diff')), 1);
+      expect(indexOf(const ValueKey('transcript-tail-spacer')), 0);
+    },
+  );
+
   for (final width in [440.0, 600.0]) {
     testWidgets('processing strip is compact and right aligned at $width dp', (
       tester,

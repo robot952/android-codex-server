@@ -30,6 +30,9 @@ Future<String> exportThreadMarkdown({
 
   final pages = <List<(String, String)>>[];
   final messages = <(String, String), TimelineEntry>{};
+  // Deferred preview IDs can differ from the native history item. Retain
+  // their aliases so display restrictions also match after hydration.
+  final previewIds = <(String, String), (String, String)>{};
   final visitedCursors = <String>{};
   var size = 0;
   bool collect(List<TimelineEntry> rows) {
@@ -40,7 +43,11 @@ Future<String> exportThreadMarkdown({
           row.kind != TimelineKind.agentMessage) {
         continue;
       }
-      final id = (row.turnId, row.id);
+      final displayId = (row.turnId, row.id);
+      final id = row.detailsItemId.isEmpty
+          ? previewIds[displayId] ?? displayId
+          : (row.turnId, row.detailsItemId);
+      if (id != displayId) previewIds[displayId] = id;
       final previous = messages[id];
       // Pages can overlap. Keep the newest body, but never override a
       // server-side restriction (including one observed on an older page).
@@ -75,7 +82,8 @@ Future<String> exportThreadMarkdown({
   // supposedly unrestricted body's details for a hidden answer.
   void protectVisibleAnswers() {
     for (final row in currentRestrictions()) {
-      final id = (row.turnId, row.id);
+      final displayId = (row.turnId, row.id);
+      final id = previewIds[displayId] ?? displayId;
       if (isCodexRestrictedAnswer(row) &&
           messages[id]?.kind == TimelineKind.agentMessage) {
         messages[id] = row;
@@ -89,11 +97,14 @@ Future<String> exportThreadMarkdown({
     if (row.detailsItemId.isEmpty || isCodexRestrictedAnswer(row)) continue;
     final details = await readDetails(row);
     checkCurrent();
+    if (details.notifications.isNotEmpty) {
+      throw StateError('消息在复制期间已更新，请重新复制');
+    }
     checkView('full', details.possiblyClipped);
     final exact = details.timeline.where(
       (entry) =>
           entry.turnId == row.turnId &&
-          entry.id == row.id &&
+          entry.id == row.detailsItemId &&
           entry.kind == row.kind &&
           entry.detailsItemId.isEmpty,
     );
