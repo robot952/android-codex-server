@@ -37,6 +37,8 @@ class MainActivity : FlutterActivity() {
     private val exportSessions = ConcurrentHashMap<String, ExportSession>()
     private val pendingAppUpdateOperations = ConcurrentHashMap.newKeySet<PendingAppUpdateOperation>()
     private var pendingExportResult: MethodChannel.Result? = null
+    private var pendingConversationLink: String? = null
+    private var conversationLinkChannel: MethodChannel? = null
 
     @Volatile
     private var exportDestroyed = false
@@ -46,8 +48,36 @@ class MainActivity : FlutterActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         DiagnosticLogBridge.initialize(applicationContext)
+        pendingConversationLink = if (savedInstanceState == null) {
+            conversationLinkFrom(intent)
+        } else {
+            savedInstanceState.getString(PENDING_CONVERSATION_LINK)
+        }
         super.onCreate(savedInstanceState)
         DiagnosticLogBridge.ensureCrashHandler()
+    }
+
+    private fun conversationLinkFrom(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+        val uri = intent.data ?: return null
+        if (uri.scheme != "asdb-agent" || uri.host != "conversation") return null
+        // Empty triggers Dart's invalid-link feedback without retaining an
+        // attacker-controlled oversized URI; Dart validates the full grammar.
+        return uri.toString().takeIf { it.length <= 450 } ?: ""
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val link = conversationLinkFrom(intent) ?: return
+        pendingConversationLink = link
+        conversationLinkChannel?.invokeMethod("available", null)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PENDING_CONVERSATION_LINK, pendingConversationLink)
     }
 
     /**
@@ -64,6 +94,21 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         DiagnosticLogBridge.ensureCrashHandler()
         FlutterEngineCache.getInstance().put(RETAINED_ENGINE_ID, flutterEngine)
+        conversationLinkChannel = MethodChannel(
+            flutterEngine.dartExecutor.binaryMessenger, "top.asdb.agent/conversation_link",
+        ).also { channel ->
+            channel.setMethodCallHandler { call, result ->
+                if (call.method == "takePending") {
+                    val link = pendingConversationLink
+                    pendingConversationLink = null
+                    result.success(link)
+                } else {
+                    result.notImplemented()
+                }
+            }
+            // Handles a new Activity attaching to an already running engine.
+            if (pendingConversationLink != null) channel.invokeMethod("available", null)
+        }
         LocalLinuxManager.register(applicationContext, flutterEngine)
         DiagnosticLogBridge.register(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, LEGACY_CHANNEL)
@@ -687,6 +732,7 @@ class MainActivity : FlutterActivity() {
     }
 
     private companion object {
+        const val PENDING_CONVERSATION_LINK = "pendingConversationLink"
         const val LEGACY_CHANNEL = "top.asdb.agent/legacy"
         const val FILE_EXPORT_CHANNEL = "top.asdb.agent/file_export"
         const val BACKGROUND_CHANNEL = "top.asdb.agent/background"

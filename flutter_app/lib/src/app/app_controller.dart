@@ -23,6 +23,7 @@ import '../agent/resume_notification_buffer.dart';
 import '../agent/thread_session_cache.dart';
 import '../agent/thread_title.dart';
 import '../domain/model_catalog.dart';
+import '../domain/conversation_deep_link.dart';
 import '../domain/models.dart';
 import '../domain/thread_ordering.dart';
 import '../domain/async_question_reply.dart';
@@ -30,6 +31,7 @@ import 'fork_thread_title.dart';
 import 'older_timeline_merge.dart';
 import 'profile_scoped_back_stack.dart';
 import 'request_usage_controller.dart';
+import 'thread_markdown_export.dart';
 import '../persistence/profile_store.dart';
 import '../persistence/thread_list_cache_store.dart';
 import '../persistence/thread_snapshot_store.dart';
@@ -191,6 +193,7 @@ class AppController extends StateNotifier<AppUiState> {
   _agentConnectionSubscription;
   late final StreamSubscription<AgentEventEnvelope> _agentEventSubscription;
   late final Future<void> _initialization;
+  bool _openingConversationLink = false;
   final Lock _persistenceLock = Lock();
   final Map<String, Lock> _versionChangeLocks = {};
   final Map<AgentConnectionKey, int> _versionChangeRevisions = {};
@@ -887,7 +890,7 @@ class AppController extends StateNotifier<AppUiState> {
     unawaited(_selectProfile(profileId));
   }
 
-  Future<void> _selectProfile(String profileId) async {
+  Future<void> _selectProfile(String profileId, {bool loadAgent = true}) async {
     await _initialization;
     if (!mounted) return;
     final profile = state.profiles.firstWhereOrNull(
@@ -951,7 +954,7 @@ class AppController extends StateNotifier<AppUiState> {
           : AppScreen.servers,
     );
     await _persist((stored) => stored.copyWith(selectedProfileId: profileId));
-    if (connection.phase == ConnectionPhase.connected) {
+    if (loadAgent && connection.phase == ConnectionPhase.connected) {
       unawaited(ensureActiveAgent());
     }
   }
@@ -3534,6 +3537,126 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  /// A bookmark is scoped to an existing local profile. Never accept host,
+  /// workspace or authentication parameters from an Android VIEW intent.
+  Future<void> openConversationDeepLink(
+    ConversationDeepLink link, {
+    required Future<bool> Function(ServerProfile) confirmConnection,
+  }) async {
+    await _ensureInitialized();
+    if (!mounted) return;
+    if (_openingConversationLink) {
+      state = state.copyWith(error: '正在打开另一个会话链接，请稍后重试');
+      return;
+    }
+    final profile = state.profiles.firstWhereOrNull(
+      (p) => p.id == link.profileId,
+    );
+    if (profile == null) {
+      state = state.copyWith(error: '此设备没有该链接对应的服务器配置');
+      return;
+    }
+    if (state.selectedProfileId == profile.id &&
+        state.activeAgent == link.agent &&
+        (state.screen == AppScreen.work ||
+            state.screen == AppScreen.agentWork) &&
+        state.activeThread?.id == link.threadId) {
+      return;
+    }
+    if (state.submitting ||
+        state.attachmentUploading ||
+        state.approvalQueue.isNotEmpty ||
+        state.pendingFingerprint != null ||
+        state.remoteSetup != null ||
+        state.workspacePickerVisible ||
+        state.agentSettingsVisible ||
+        state.screen == AppScreen.terminal ||
+        state.screen == AppScreen.fileManager) {
+      state = state.copyWith(error: '请先结束当前操作，再打开会话链接');
+      return;
+    }
+    _openingConversationLink = true;
+    try {
+      final disconnected =
+          _connections.states[profile.id]?.phase != ConnectionPhase.connected;
+      if (disconnected && !await confirmConnection(profile)) return;
+      if (!mounted ||
+          !(state.profiles
+                  .firstWhereOrNull((p) => p.id == profile.id)
+                  ?.hasSameConnectionIdentity(profile) ??
+              false)) {
+        return;
+      }
+      // Preserve the old thread's scoped draft before selecting another lane.
+      if (state.screen == AppScreen.work ||
+          state.screen == AppScreen.agentWork) {
+        backToThreadList();
+      }
+      if (state.selectedProfileId != profile.id ||
+          state.screen != AppScreen.threads) {
+        await _selectProfile(profile.id, loadAgent: false);
+      }
+      if (!mounted || state.selectedProfileId != profile.id) return;
+      if (_connections.states[profile.id]?.phase != ConnectionPhase.connected) {
+        if (!disconnected) throw StateError('服务器已断开，请重新打开链接');
+        // Use the normal saved profile/fingerprint flow, never approve a new
+        // or changed fingerprint on behalf of a link.
+        await requestConnect(profile);
+        if (!mounted || state.selectedProfileId != profile.id) return;
+        if (state.pendingFingerprint != null) {
+          state = state.copyWith(error: '请先核对 SSH 指纹，连接后重新打开会话链接');
+          return;
+        }
+        if (_connections.states[profile.id]?.phase !=
+            ConnectionPhase.connected) {
+          return;
+        }
+      }
+      if (state.activeAgent != link.agent) {
+        await _selectAgent(link.agent);
+      } else {
+        await ensureActiveAgent();
+      }
+      final key = AgentConnectionKey(profileId: profile.id, agent: link.agent);
+      final generation = _sessionNavigationGenerations[key] ?? 0;
+      bool current() =>
+          mounted &&
+          _isActiveKey(key) &&
+          state.screen == AppScreen.threads &&
+          (_sessionNavigationGenerations[key] ?? 0) == generation;
+      if (!current()) return;
+      if (!_isHostAndAgentConnected(key)) {
+        if (state.error == null) {
+          state = state.copyWith(error: '${link.agent.label} 未连接，无法打开会话链接');
+        }
+        return;
+      }
+      // A link can reference a thread outside the first page or a child
+      // timeline. Resolve real metadata; never manufacture a writable thread.
+      var thread = state.agentThreadLists[key]?.firstWhereOrNull(
+        (t) => t.id == link.threadId,
+      );
+      if (thread == null) {
+        final snapshot = await _agents.readThread(
+          key,
+          link.threadId,
+          externallyOwned: false,
+        );
+        if (snapshot.thread.id == link.threadId) thread = snapshot.thread;
+      }
+      if (!current()) return;
+      if (thread == null) throw StateError('未找到此会话，可能已归档或删除');
+      _rememberSubAgentReferences(key, [thread], const []);
+      openThread(thread);
+    } catch (error) {
+      if (mounted && state.selectedProfileId == profile.id) {
+        state = state.copyWith(error: _message(error, '无法打开会话链接'));
+      }
+    } finally {
+      _openingConversationLink = false;
+    }
+  }
+
   /// Opens a thread referenced by a completion-notification payload.  The
   /// notification may arrive for an inactive server/agent lane, so selection
   /// and data hydration are serialized before the normal thread opener runs.
@@ -3977,6 +4100,52 @@ class AppController extends StateNotifier<AppUiState> {
   }
 
   Future<void> loadOlderTurns() => _loadOlderTurns();
+
+  Future<String> exportActiveThreadMarkdown() async {
+    final profileId = state.selectedProfileId;
+    final thread = state.activeThread;
+    final screen = state.screen;
+    if (profileId == null ||
+        thread == null ||
+        (screen != AppScreen.work && screen != AppScreen.agentWork)) {
+      throw StateError('请先打开要复制的对话');
+    }
+    final key = AgentConnectionKey(
+      profileId: profileId,
+      agent: state.activeAgent,
+    );
+    final navigation = _sessionNavigationGenerations[key] ?? 0;
+    final connection = _agents.generation(key);
+    final remote = _agents.remoteGeneration(key);
+    return exportThreadMarkdown(
+      title: thread.title,
+      threadId: thread.id,
+      readThread: () =>
+          _agents.readThread(key, thread.id, externallyOwned: false),
+      readOlder: (cursor) => _agents.loadOlderTurns(
+        key,
+        threadId: thread.id,
+        cursor: cursor,
+        subAgentCreatedAt: _subAgentThreadCreatedAt(thread),
+      ),
+      readDetails: (entry) => _agents.readHistoryItem(
+        key,
+        threadId: thread.id,
+        turnId: entry.turnId,
+        itemId: entry.detailsItemId,
+      ),
+      visible: (rows) => _isolateSubAgentTimeline(key, thread, rows),
+      currentRestrictions: () => state.timeline.where(isCodexRestrictedAnswer),
+      checkCurrent: () {
+        if (!_isCurrentSessionNavigation(key, navigation, thread.id) ||
+            state.screen != screen ||
+            _agents.generation(key) != connection ||
+            _agents.remoteGeneration(key) != remote) {
+          throw StateError('会话或连接已切换，请重新复制');
+        }
+      },
+    );
+  }
 
   Future<void> loadTimelineEntryDetails(TimelineEntry entry) async {
     final profileId = state.selectedProfileId;

@@ -459,6 +459,7 @@ class AgentConnectionManager {
       activeTurnStartedAtMillis: result.activeTurnStartedAtMillis,
       turnIds: result.turnIds,
       itemsView: result.itemsView,
+      possiblyClipped: result.possiblyClipped,
     );
   }
 

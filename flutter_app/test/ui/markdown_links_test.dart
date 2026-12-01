@@ -78,6 +78,25 @@ void main() {
     expect(markdownWithVisibleLinkDestinations('[安装包]($path)'), '[安装包]($link)');
   });
 
+  test('bare conversation links open only as whole valid URIs in prose', () {
+    const link = 'asdb-agent://conversation/server-1/codex/thread-1';
+    final document = md.Document(
+      inlineSyntaxes: workMarkdownInlineSyntaxes,
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+    );
+    Iterable<String?> targets(String text) => document
+        .parseInline(text)
+        .whereType<md.Element>()
+        .where((node) => node.tag == 'a')
+        .map((node) => node.attributes['href']);
+
+    expect(targets('返回：$link。'), [link]);
+    expect(targets('Conversation ($link).'), [link]);
+    expect(targets('[原对话]($link)'), [link]);
+    expect(targets('`$link`'), isEmpty);
+    expect(targets('$link?password=x'), isEmpty);
+  });
+
   test('rejects malformed tokens and unsafe remote paths', () {
     expect(remoteFileLinkForPath('relative/file.txt'), isNull);
     expect(remoteFileLinkForPath('/tmp/bad\nname.txt'), isNull);

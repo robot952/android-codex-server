@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:markdown/markdown.dart' as md;
 
+import '../domain/conversation_deep_link.dart';
+
 final RegExp _markdownRemoteFileLink = RegExp(r'\[([^\]\r\n]+)]\((/[^\s)]+)\)');
 final RegExp _markdownHttpLink = RegExp(
   r'\[([^\]\r\n]+)]\((https?://[^\s)]+)\)',
@@ -14,7 +16,33 @@ const int _maxRemoteFileTokenLength = 6000;
 
 final List<md.InlineSyntax> workMarkdownInlineSyntaxes = <md.InlineSyntax>[
   AdjacentHttpAutolinkSyntax(),
+  _ConversationAutolinkSyntax(),
 ];
+
+/// Recognize a copied conversation URI in prose without linkifying code or
+/// interpreting partial/malformed URIs as navigation targets.
+class _ConversationAutolinkSyntax extends md.InlineSyntax {
+  _ConversationAutolinkSyntax()
+    : super(
+        r'''(?<![A-Za-z0-9_/%\[])asdb-agent://[^\s<>"'`，。；！？、（）【】《》「」『』]+''',
+        startCharacter: 0x61,
+      );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final value = match[0]!;
+    final target = value.replaceFirst(RegExp(r'[.,!;:)]+$'), '');
+    if (ConversationDeepLink.tryParse(target) == null) {
+      parser.addNode(md.Text(value));
+    } else {
+      parser.addNode(md.Element.text('a', target)..attributes['href'] = target);
+      if (target.length != value.length) {
+        parser.addNode(md.Text(value.substring(target.length)));
+      }
+    }
+    return true;
+  }
+}
 
 /// Extends GFM autolinks to URLs immediately following localized punctuation.
 /// The upstream syntax intentionally accepts only a small ASCII prefix set,

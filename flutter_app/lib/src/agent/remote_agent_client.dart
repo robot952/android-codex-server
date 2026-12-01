@@ -28,6 +28,7 @@ class AgentSession {
     this.activeTurnStartedAtMillis,
     this.turnIds = const <String>[],
     this.itemsView = 'full',
+    this.possiblyClipped = false,
   });
 
   final AgentThread thread;
@@ -38,6 +39,7 @@ class AgentSession {
   final int? activeTurnStartedAtMillis;
   final List<String> turnIds;
   final String itemsView;
+  final bool possiblyClipped;
 }
 
 class AgentTurnsPage {
@@ -46,12 +48,14 @@ class AgentTurnsPage {
     this.nextCursor,
     this.turnIds = const <String>[],
     this.itemsView = 'full',
+    this.possiblyClipped = false,
   });
 
   final List<TimelineEntry> timeline;
   final String? nextCursor;
   final List<String> turnIds;
   final String itemsView;
+  final bool possiblyClipped;
 }
 
 /// Inspects an existing thread without resuming it or accepting direct input.
@@ -68,9 +72,14 @@ abstract interface class RemoteAgentHistoryDetailsClient {
 }
 
 class AgentHistoryDetails {
-  const AgentHistoryDetails(this.timeline, {this.notifications = const []});
+  const AgentHistoryDetails(
+    this.timeline, {
+    this.notifications = const [],
+    this.possiblyClipped = false,
+  });
   final List<TimelineEntry> timeline;
   final List<CodexRpcNotification> notifications;
+  final bool possiblyClipped;
 }
 
 /// Optional capability used to bind resume-time buffering to the concrete

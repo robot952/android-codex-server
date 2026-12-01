@@ -1260,9 +1260,18 @@ abstract final class CodexPayloadParser {
     final activeTurnStartedAtMillis = _normalizeEpochMillis(
       _firstInt(activeTurn, const <String>['startedAt', 'started_at']),
     );
+    final timeline = parseTimeline(
+      hydratedThread,
+      itemProjection: itemProjection,
+    );
     return CodexThreadSnapshot(
       thread: thread,
-      timeline: parseTimeline(hydratedThread, itemProjection: itemProjection),
+      timeline: timeline,
+      possiblyClipped: _historyPossiblyClipped(
+        pageTurns.isEmpty ? rawThread['turns'] : initialPage?['data'],
+        visibleTurns,
+        timeline,
+      ),
       nextTurnsCursor: nextTurnsCursor.isEmpty || reachedInheritedHistory
           ? null
           : nextTurnsCursor,
@@ -1306,6 +1315,11 @@ abstract final class CodexPayloadParser {
     ], marker: '').trim();
     return CodexTurnsPage(
       timeline: timeline,
+      possiblyClipped: _historyPossiblyClipped(
+        root['data'] ?? root['turns'] ?? root['items'],
+        visibleTurns,
+        timeline,
+      ),
       nextCursor: nextCursor.isEmpty || reachedInheritedHistory
           ? null
           : nextCursor,
@@ -2019,6 +2033,7 @@ final class CodexThreadSnapshot {
     this.tokenUsage,
     this.activeTurnStartedAtMillis,
     this.turnIds = const <String>[],
+    this.possiblyClipped = false,
   });
 
   final AgentThread thread;
@@ -2027,6 +2042,7 @@ final class CodexThreadSnapshot {
   final TokenUsage? tokenUsage;
   final int? activeTurnStartedAtMillis;
   final List<String> turnIds;
+  final bool possiblyClipped;
 }
 
 final class CodexTurnsPage {
@@ -2034,11 +2050,41 @@ final class CodexTurnsPage {
     required this.timeline,
     this.nextCursor,
     this.turnIds = const <String>[],
+    this.possiblyClipped = false,
   });
 
   final List<TimelineEntry> timeline;
   final String? nextCursor;
   final List<String> turnIds;
+  final bool possiblyClipped;
+}
+
+// The regular viewer intentionally bounds its parsed timeline. Legacy full
+// snapshots can reach these limits without any next cursor. Don't let export
+// mistake such a bounded view for the whole conversation.
+bool _historyPossiblyClipped(
+  Object? rawTurns,
+  List<Object?> visibleTurns,
+  List<TimelineEntry> timeline,
+) {
+  if (rawTurns is List && rawTurns.length > _maxTimelineTurns ||
+      timeline.length >= _maxTimelineEntries) {
+    return true;
+  }
+  for (final turn in visibleTurns) {
+    if (turn is! Map || turn['items'] is! List) continue;
+    final items = turn['items'] as List;
+    if (items.length > _maxTimelineItemsPerTurn) return true;
+    for (final item in items) {
+      if (item is Map &&
+          item['type'] == 'userMessage' &&
+          item['content'] is List &&
+          (item['content'] as List).length > _maxTimelineItemsPerTurn) {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 final class CodexThreadListPage {

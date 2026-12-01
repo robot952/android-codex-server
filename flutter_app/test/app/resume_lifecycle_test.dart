@@ -55,6 +55,58 @@ const _threadB = AgentThread(
 
 void main() {
   test(
+    'Markdown export reads the complete thread without resuming or changing the visible page',
+    () async {
+      final agent = _ResumeAgent(threads: const [_threadA]);
+      final controller = (await _createHarness(agent)).controller;
+      final resume = agent.gateNextResume(_threadA.id);
+      controller.openThread(_threadA);
+      await _waitUntil(() => agent.resumeCalls.isNotEmpty);
+      const recent = TimelineEntry(
+        id: 'reply',
+        kind: TimelineKind.agentMessage,
+        text: '## 正文',
+        turnId: 'two',
+      );
+      resume.complete(const AgentSession(thread: _threadA, timeline: [recent]));
+      await _waitUntil(
+        () =>
+            !controller.state.loading &&
+            controller.state.timeline.contains(recent),
+      );
+      agent.readSessions[_threadA.id] = const AgentSession(
+        thread: _threadA,
+        timeline: [recent],
+        nextTurnsCursor: 'export-older',
+      );
+      final older = agent.gateNextOlderTurns(_threadA.id);
+      final exported = controller.exportActiveThreadMarkdown();
+      await _waitUntil(() => agent.olderCalls.isNotEmpty);
+      expect(agent.olderCalls.single, (
+        threadId: _threadA.id,
+        cursor: 'export-older',
+      ));
+      older.complete(
+        const AgentTurnsPage(
+          timeline: [
+            TimelineEntry(
+              id: 'prompt',
+              kind: TimelineKind.userMessage,
+              text: '第一问',
+              turnId: 'one',
+            ),
+          ],
+        ),
+      );
+      expect(await exported, '# Thread A\n\n## 用户\n\n第一问\n\n## 助手\n\n## 正文');
+      expect(agent.readCalls, [_threadA.id]);
+      expect(agent.resumeCalls, [_threadA.id]);
+      expect(controller.state.timeline, [recent]);
+      expect(controller.state.olderTurnsCursor, isNull);
+    },
+  );
+
+  test(
     'total is independent of the loaded page and ignores stale searches',
     () async {
       final agent = _CountedResumeAgent(threads: const [_threadA]);

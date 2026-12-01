@@ -577,11 +577,11 @@ class CodexAgentClient
         timeout: threadRequestTimeout,
       );
       if (!scope.isCurrent || buffer.overflowed) throw StateError('详情已变化，请重试');
-      final timeline = CodexPayloadParser.parseTurnsPage(
-        response.resultOrThrow(),
-      ).timeline;
+      final page = CodexPayloadParser.parseTurnsPage(response.resultOrThrow());
+      final timeline = page.timeline;
       return AgentHistoryDetails(
         timeline,
+        possiblyClipped: page.possiblyClipped,
         notifications: buffer.drain(
           timeline,
           snapshotSequence: response.sequence,
@@ -1320,6 +1320,7 @@ class CodexAgentClient
       activeTurnStartedAtMillis: snapshot.activeTurnStartedAtMillis,
       turnIds: snapshot.turnIds,
       itemsView: itemsView,
+      possiblyClipped: snapshot.possiblyClipped,
     );
   }
 
@@ -1355,6 +1356,7 @@ class CodexAgentClient
         nextCursor: _nonEmpty(page.nextCursor),
         turnIds: page.turnIds,
         itemsView: 'items',
+        possiblyClipped: page.possiblyClipped,
       );
     }
     final attempts = <({String itemsView, int limit})>[
@@ -1399,6 +1401,7 @@ class CodexAgentClient
       nextCursor: _nonEmpty(page.nextCursor),
       turnIds: page.turnIds,
       itemsView: itemsView,
+      possiblyClipped: page.possiblyClipped,
     );
   }
 

@@ -10,9 +10,11 @@ import '../domain/models.dart' as domain;
 import '../persistence/agent_provider_store.dart';
 import '../platform/app_update_manager.dart';
 import '../platform/background_connection_bridge.dart';
+import '../platform/conversation_link_bridge.dart';
 import '../platform/turn_completion_notifications.dart';
 import '../ui/agent_settings_dialog.dart';
 import '../ui/file_manager_screen.dart';
+import '../ui/open_conversation_link.dart';
 import '../ui/remote_setup_dialog.dart';
 import '../ui/server_screen.dart';
 import '../ui/thread_list_screen.dart';
@@ -70,6 +72,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
   bool _backgroundMetricsExpired = false;
   StreamSubscription<TurnCompletion>? _completionSubscription;
   StreamSubscription<CompletedThreadNavigation>? _navigationSubscription;
+  final _conversationLinks = ConversationLinkBridge();
   String? _backgroundProtectionSignature;
   bool _notificationPermissionRequested = false;
   bool _backgroundShutdownRequested = false;
@@ -93,6 +96,14 @@ class _AppRootState extends ConsumerState<_AppRoot>
     _navigationSubscription = turnCompletionNotifier.navigationEvents.listen(
       _handleCompletedThreadNavigation,
     );
+    _conversationLinks.start((rawLink) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          unawaited(handleConversationDeepLink(context, controller, rawLink));
+        }
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    });
     backgroundConnectionBridge.registerHeartbeat(
       (heartbeat) async {
         // The native service is the single scheduler for transport heartbeats.
@@ -181,6 +192,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
     _backgroundMetricsExpiryTimer?.cancel();
     unawaited(_completionSubscription?.cancel());
     unawaited(_navigationSubscription?.cancel());
+    _conversationLinks.stop();
     backgroundConnectionBridge.unregisterHeartbeat();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();

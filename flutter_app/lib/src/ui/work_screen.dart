@@ -13,12 +13,14 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_controller.dart';
+import '../domain/conversation_deep_link.dart';
 import '../domain/models.dart';
 import '../platform/local_file_exporter.dart';
 import 'async_question_dialog.dart';
 import 'diagnostic_log_sheet.dart';
 import 'markdown_links.dart';
 import 'model_selection_presentation.dart';
+import 'open_conversation_link.dart';
 import 'reading_anchor_sliver.dart';
 import 'request_usage_summary.dart';
 import 'sub_agent_presentation.dart';
@@ -94,6 +96,8 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
   bool _preparingAttachments = false;
   int _attachmentSelectionGeneration = 0;
   int _copyIntent = 0;
+  final _copyMenuAnchor = GlobalKey();
+  int? _pendingMarkdown;
   String? _imageLoadingPath;
   int _imageReceivedBytes = 0;
   int? _imageTotalBytes;
@@ -153,6 +157,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         if (previous != current) {
           _attachmentSelectionGeneration += 1;
           _copyIntent += 1;
+          _pendingMarkdown = null;
         }
       },
     );
@@ -233,7 +238,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                 ],
               ),
         actions: [
-          if (_fileDownloadPath != null)
+          if (_fileDownloadPath != null || _pendingMarkdown != null)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 12),
               child: Center(
@@ -243,10 +248,13 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                 ),
               ),
             ),
-          if (!readOnly)
+          if (!readOnly || state.selectedProfileId != null)
             PopupMenuButton<String>(
-              key: const Key('work-action-menu'),
-              tooltip: '会话操作',
+              key: Key(
+                readOnly ? 'work-readonly-copy-menu' : 'work-action-menu',
+              ),
+              icon: Icon(Icons.more_vert, key: _copyMenuAnchor),
+              tooltip: readOnly ? '复制会话' : '会话操作',
               enabled: !state.loading && !state.attachmentUploading,
               color: _workPopupSurface,
               surfaceTintColor: Colors.transparent,
@@ -261,7 +269,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
               onSelected: (value) =>
                   unawaited(_handleWorkAction(value, state, controller)),
               itemBuilder: (context) => [
-                if (state.activeAgentCapabilities.renameThread)
+                if (!readOnly && state.activeAgentCapabilities.renameThread)
                   PopupMenuItem(
                     value: 'rename',
                     enabled: !state.submitting,
@@ -272,7 +280,20 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                       label: '重命名',
                     ),
                   ),
-                if (state.activeAgentCapabilities.archiveThread &&
+                if (state.selectedProfileId != null)
+                  PopupMenuItem(
+                    value: 'copy',
+                    height: 48,
+                    padding: EdgeInsets.zero,
+                    child: _WorkPopupMenuRow(
+                      icon: Icons.copy_outlined,
+                      label: '复制',
+                      submenu: true,
+                      allowReadOnly: readOnly,
+                    ),
+                  ),
+                if (!readOnly &&
+                    state.activeAgentCapabilities.archiveThread &&
                     state.screen != AppScreen.agentWork)
                   PopupMenuItem(
                     value: 'archive',
@@ -284,7 +305,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                       label: '归档',
                     ),
                   ),
-                if (state.activeAgentCapabilities.threadGoals)
+                if (!readOnly && state.activeAgentCapabilities.threadGoals)
                   PopupMenuItem(
                     value: 'goal',
                     enabled: !state.submitting,
@@ -295,8 +316,9 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                       label: state.activeGoal == null ? '设置目标' : '编辑目标',
                     ),
                   ),
-                if (state.debugModeEnabled) const PopupMenuDivider(height: 1),
-                if (state.debugModeEnabled)
+                if (!readOnly && state.debugModeEnabled)
+                  const PopupMenuDivider(height: 1),
+                if (!readOnly && state.debugModeEnabled)
                   const PopupMenuItem(
                     value: 'debug-logs',
                     height: 48,
@@ -423,6 +445,10 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     AppUiState state,
     AppController controller,
   ) async {
+    if (action == 'copy') {
+      await _showConversationCopyMenu(state, controller);
+      return;
+    }
     if (ref.read(appControllerProvider).isThreadReadOnly) return;
     switch (action) {
       case 'rename':
@@ -433,6 +459,105 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         await _showGoalDialog(state, controller);
       case 'debug-logs':
         await _addDebugLogs(controller);
+    }
+  }
+
+  bool _onConversation(AppUiState source) {
+    if (!mounted) return false;
+    final current = ref.read(appControllerProvider);
+    return (current.screen == AppScreen.work ||
+            current.screen == AppScreen.agentWork) &&
+        current.screen == source.screen &&
+        current.selectedProfileId == source.selectedProfileId &&
+        current.activeAgent == source.activeAgent &&
+        current.activeThread?.id == source.activeThread?.id;
+  }
+
+  Future<void> _showConversationCopyMenu(
+    AppUiState source,
+    AppController controller,
+  ) async {
+    final profileId = source.selectedProfileId;
+    final threadId = source.activeThread?.id;
+    if (profileId == null || threadId == null || !_onConversation(source)) {
+      return;
+    }
+    final menuIntent = _copyIntent;
+    final anchor = _copyMenuAnchor.currentContext?.findRenderObject();
+    final overlay = Navigator.of(context).overlay?.context.findRenderObject();
+    if (anchor is! RenderBox || overlay is! RenderBox) return;
+    final topRight = anchor.localToGlobal(
+      Offset(anchor.size.width, anchor.size.height + 8),
+      ancestor: overlay,
+    );
+    final choice = await showMenu<String>(
+      context: context,
+      semanticLabel: '复制会话',
+      position: RelativeRect.fromSize(topRight & Size.zero, overlay.size),
+      color: _workPopupSurface,
+      shape: _workPopupShape,
+      elevation: 12,
+      shadowColor: Colors.black87,
+      surfaceTintColor: Colors.transparent,
+      popUpAnimationStyle: AnimationStyle.noAnimation,
+      items: [
+        const PopupMenuItem(
+          value: 'link',
+          padding: EdgeInsets.zero,
+          child: _WorkPopupMenuRow(
+            icon: Icons.link,
+            label: '复制深度链接',
+            allowReadOnly: true,
+          ),
+        ),
+        PopupMenuItem(
+          value: 'markdown',
+          enabled: _pendingMarkdown == null,
+          padding: EdgeInsets.zero,
+          child: const _WorkPopupMenuRow(
+            icon: Icons.description_outlined,
+            label: '复制为 Markdown',
+            allowReadOnly: true,
+          ),
+        ),
+      ],
+    );
+    if (choice == null ||
+        !_onConversation(source) ||
+        menuIntent != _copyIntent) {
+      return;
+    }
+    final markdown = choice == 'markdown';
+    if (markdown && _pendingMarkdown != null) return;
+    final intent = ++_copyIntent;
+    bool stillCurrent() => intent == _copyIntent && _onConversation(source);
+    if (markdown) setState(() => _pendingMarkdown = intent);
+    try {
+      final text = markdown
+          ? await controller.exportActiveThreadMarkdown()
+          : ConversationDeepLink(
+              profileId: profileId,
+              agent: source.activeAgent,
+              threadId: threadId,
+            ).toUri().toString();
+      if (!mounted || !stillCurrent()) return;
+      await Clipboard.setData(ClipboardData(text: text));
+      if (mounted && stillCurrent()) {
+        _showNotice(context, markdown ? '已复制对话 Markdown' : '已复制深度链接');
+      }
+    } catch (error) {
+      if (mounted && stillCurrent()) {
+        _showNotice(
+          context,
+          error is StateError || (!markdown && error is FormatException)
+              ? _displayError(error, '复制失败，请重试')
+              : '复制失败，请重试',
+        );
+      }
+    } finally {
+      if (mounted && _pendingMarkdown == intent) {
+        setState(() => _pendingMarkdown = null);
+      }
     }
   }
 
@@ -5233,6 +5358,14 @@ class _RemoteImageDialogState extends State<_RemoteImageDialog> {
 }
 
 Future<void> _confirmAndOpenLink(BuildContext context, String value) async {
+  if (ConversationDeepLink.tryParse(value.trim()) != null) {
+    final controller = ProviderScope.containerOf(
+      context,
+      listen: false,
+    ).read(appControllerProvider.notifier);
+    await handleConversationDeepLink(context, controller, value.trim());
+    return;
+  }
   final uri = Uri.tryParse(value.trim());
   if (uri == null || (uri.scheme != 'http' && uri.scheme != 'https')) {
     _showTransientNotice(context, '只支持打开 HTTP 或 HTTPS 链接');
@@ -6346,11 +6479,16 @@ class _ExternallyOwnedThreadBanner extends StatelessWidget {
   );
 }
 
-/// Closes only the mutating surface that owns this guard when access changes.
+/// Dismiss a conversation-scoped surface on navigation; writable actions also
+/// dismiss when ownership changes.
 class _ThreadMutationRouteGuard extends ConsumerStatefulWidget {
-  const _ThreadMutationRouteGuard({required this.child});
+  const _ThreadMutationRouteGuard({
+    required this.child,
+    this.allowReadOnly = false,
+  });
 
   final Widget child;
+  final bool allowReadOnly;
 
   @override
   ConsumerState<_ThreadMutationRouteGuard> createState() =>
@@ -6359,7 +6497,7 @@ class _ThreadMutationRouteGuard extends ConsumerStatefulWidget {
 
 class _ThreadMutationRouteGuardState
     extends ConsumerState<_ThreadMutationRouteGuard> {
-  late final (String?, AgentKind, String?) _scope;
+  late final (String?, AgentKind, String?, AppScreen) _scope;
   bool _closing = false;
 
   @override
@@ -6370,6 +6508,7 @@ class _ThreadMutationRouteGuardState
       state.selectedProfileId,
       state.activeAgent,
       state.activeThread?.id,
+      state.screen,
     );
   }
 
@@ -6377,12 +6516,13 @@ class _ThreadMutationRouteGuardState
   Widget build(BuildContext context) {
     final state = ref.watch(appControllerProvider);
     final blocked =
-        state.isThreadReadOnly ||
+        (!widget.allowReadOnly && state.isThreadReadOnly) ||
         _scope !=
             (
               state.selectedProfileId,
               state.activeAgent,
               state.activeThread?.id,
+              state.screen,
             );
     if (blocked && !_closing) {
       _closing = true;
@@ -6396,14 +6536,22 @@ class _ThreadMutationRouteGuardState
 }
 
 class _WorkPopupMenuRow extends StatelessWidget {
-  const _WorkPopupMenuRow({required this.icon, required this.label});
+  const _WorkPopupMenuRow({
+    required this.icon,
+    required this.label,
+    this.submenu = false,
+    this.allowReadOnly = false,
+  });
 
   final IconData icon;
   final String label;
+  final bool submenu;
+  final bool allowReadOnly;
 
   @override
   Widget build(BuildContext context) {
     return _ThreadMutationRouteGuard(
+      allowReadOnly: allowReadOnly,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 12),
         child: Row(
@@ -6418,6 +6566,10 @@ class _WorkPopupMenuRow extends StatelessWidget {
                 style: Theme.of(context).textTheme.bodyLarge,
               ),
             ),
+            if (submenu) ...[
+              const Spacer(),
+              const Icon(Icons.chevron_right, size: 18),
+            ],
           ],
         ),
       ),

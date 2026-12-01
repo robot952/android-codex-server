@@ -12,6 +12,7 @@ import 'package:codex_remote/src/agent/remote_bootstrap.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/persistence/profile_store.dart';
+import 'package:codex_remote/src/domain/conversation_deep_link.dart';
 import 'package:codex_remote/src/platform/background_connection_bridge.dart';
 import 'package:codex_remote/src/platform/diagnostic_logger.dart';
 import 'package:codex_remote/src/platform/local_linux_manager.dart';
@@ -1600,7 +1601,98 @@ Future<void> _openSubAgent(
   );
 }
 
+class _DeepLinkInspectionAgent extends _SubAgentNavigationAgent
+    implements RemoteAgentThreadInspectionClient {
+  final readIds = <String>[];
+
+  @override
+  Future<AgentSession> readThread(String id) async {
+    readIds.add(id);
+    return _SubAgentNavigationAgent.sessions[id] ?? (throw StateError('会话不存在'));
+  }
+}
+
 void main() {
+  group('conversation deep link', () {
+    test(
+      'old child outside first page is inspected and never resumed as writer',
+      () async {
+        final agent = _DeepLinkInspectionAgent();
+        final h = await _createSubAgentHarness(agent: agent);
+        await h.controller.openConversationDeepLink(
+          ConversationDeepLink(
+            profileId: h.profile.id,
+            agent: AgentKind.codex,
+            threadId: 'child-thread',
+          ),
+          confirmConnection: (_) async => fail('already connected'),
+        );
+        await _waitUntil(
+          () =>
+              h.controller.state.screen == AppScreen.agentWork &&
+              !h.controller.state.loading,
+        );
+        expect(h.controller.state.activeThread?.id, 'child-thread');
+        expect(h.controller.state.isThreadReadOnly, isTrue);
+        expect(agent.readIds, contains('child-thread'));
+        expect(agent.resumedThreadIds, isNot(contains('child-thread')));
+      },
+    );
+
+    test('unknown profile does not navigate or attempt connection', () async {
+      final h = await _createSubAgentHarness();
+      await h.controller.openConversationDeepLink(
+        const ConversationDeepLink(
+          profileId: 'not-local',
+          agent: AgentKind.codex,
+          threadId: 'root-thread',
+        ),
+        confirmConnection: (_) async => fail('unknown profile'),
+      );
+      expect(h.controller.state.activeThread?.id, 'root-thread');
+      expect(h.controller.state.error, contains('没有'));
+    });
+
+    test(
+      'cold disconnected bookmark requires consent before normal saved-profile connect',
+      () async {
+        final profile = _firstProfile.copyWith(workspacePromptShown: true);
+        final store = _MemoryProfileStore(StoredProfiles(profiles: [profile]));
+        final host = _FingerprintClient();
+        final connections = ServerConnectionManager(clientFactory: () => host);
+        final agents = AgentConnectionManager(
+          connections,
+          clientFactory: (_) => _DeepLinkInspectionAgent(),
+        );
+        final controller = AppController(store, connections, agents);
+        addTearDown(() async {
+          controller.dispose();
+          await agents.close();
+          await connections.close();
+        });
+        final link = ConversationDeepLink(
+          profileId: profile.id,
+          agent: AgentKind.codex,
+          threadId: 'root-thread',
+        );
+        await controller.openConversationDeepLink(
+          link,
+          confirmConnection: (_) async => false,
+        );
+        expect(host.connected, isFalse);
+        await controller.openConversationDeepLink(
+          link,
+          confirmConnection: (selected) async => selected.id == profile.id,
+        );
+        await _waitUntil(
+          () =>
+              controller.state.activeThread?.id == 'root-thread' &&
+              !controller.state.loading,
+        );
+        expect(host.connected, isTrue);
+      },
+    );
+  });
   group('copy final reply', () {
     const finalRow = TimelineEntry(
       id: 'final',
