@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.219+351，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.220+352，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -1655,7 +1655,7 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
 | 网络切换与分页 | 慢 SSH 连接完成后不得选择回旧服务器；同一 Agent 连接刷新列表失败，保留旧列表及游标。断线使原游标失效 |
 | 会话深度链接 | Android 可打开 `asdb-agent://conversation/<profileId>/<agent>/<threadId>`；使用本机已有服务器配置，不包含地址、账号或密钥，不是公共分享。未连接需先确认；无对应配置不创建配置、不猜测服务器 |
 | 附件 | 图片/文件多选、大小/数量限制、上传中状态、部分失败、移除、纯附件发送、发送失败恢复和切换会话隔离 |
-| 图片/Markdown/文件 | “查看了图片”和远程图片链接可直接预览；HTTP/HTTPS Markdown/裸链接蓝色、可复制且点击先确认；其他远程文件链接使用 SAF 流式保存，取消/失败不留半成品 |
+| 图片/Markdown/文件 | “查看了图片”、远程图片链接与 Markdown 图片说明按点击预览。`sandbox:/mnt/data/…` 栅格图片复用当前服务器的图片读取与缓存，不预取、不访问独立模型沙箱；服务器缺图提示另存到工作目录。图片外层显式链接优先。HTTP/HTTPS 链接继续先确认，其他远程文件链接用 SAF 流式保存 |
 | 文件管理 | 目录浏览、上级目录、刷新、多选、上传、下载、重命名、删除确认、复制/剪切/粘贴；切服务器/断开不串结果 |
 | 终端 | 会话列表进入 PTY；键盘输入、resize、输出历史、隐藏/重试/显式关闭；Codex JSONL 不被污染 |
 | 后台与通知 | 切后台保持服务和 SSH；回合完成只发一次通知；点击通知恢复正确服务器/会话；拒绝通知权限不崩溃 |

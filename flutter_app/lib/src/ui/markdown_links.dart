@@ -3,21 +3,89 @@ import 'dart:convert';
 import 'package:markdown/markdown.dart' as md;
 
 import '../domain/conversation_deep_link.dart';
+import 'work_content.dart' show isPreviewableImagePath;
 
 final RegExp _markdownRemoteFileLink = RegExp(r'\[([^\]\r\n]+)]\((/[^\s)]+)\)');
 final RegExp _markdownHttpLink = RegExp(
   r'\[([^\]\r\n]+)]\((https?://[^\s)]+)\)',
 );
 final RegExp _remoteFileToken = RegExp(r'^[A-Za-z0-9_-]+$');
+final RegExp _percentEscapes = RegExp(r'(?:%[0-9A-Fa-f]{2})+|%');
 
 const String _remoteFileLinkPrefix = 'https://codex-remote.local/remote-file/';
+const String _sandboxImagePrefix = 'sandbox:/mnt/data/';
 const int _maxRemoteFilePathLength = 4096;
 const int _maxRemoteFileTokenLength = 6000;
 
 final List<md.InlineSyntax> workMarkdownInlineSyntaxes = <md.InlineSyntax>[
   AdjacentHttpAutolinkSyntax(),
   _ConversationAutolinkSyntax(),
+  _WorkImageSyntax(),
+  _WorkLinkSyntax(),
 ];
+
+/// Keep Markdown's normal image/alt parsing. For host images, let the
+/// Markdown renderer attach the same tap handler used by a text link.
+class _WorkImageSyntax extends md.ImageSyntax {
+  @override
+  md.Element createNode(
+    String destination,
+    String? title, {
+    required List<md.Node> Function() getChildren,
+  }) {
+    final image = super.createNode(
+      destination,
+      title,
+      getChildren: getChildren,
+    );
+    final href = image.attributes['src']!;
+    final path = remoteFilePathFromLink(href);
+    if (path == null || !isPreviewableImagePath(path)) return image;
+    return _ImagePreviewAnchor(image, href);
+  }
+}
+
+class _ImagePreviewAnchor extends md.Element {
+  _ImagePreviewAnchor(this.image, String href) : super('a', [image]) {
+    attributes['href'] = href;
+  }
+
+  final md.Element image;
+
+  @override
+  String get textContent => image.attributes['alt'] ?? '';
+}
+
+/// An explicit outer link takes precedence over a thumbnail's default action.
+/// Handle this before rendering, including images inside emphasis, so there
+/// are never competing tap recognizers over the same caption.
+class _WorkLinkSyntax extends md.LinkSyntax {
+  @override
+  md.Node createNode(
+    String destination,
+    String? title, {
+    required List<md.Node> Function() getChildren,
+  }) => super.createNode(
+    destination,
+    title,
+    getChildren: () {
+      final children = getChildren();
+      _unwrapImagePreviews(children);
+      return children;
+    },
+  );
+
+  static void _unwrapImagePreviews(List<md.Node> nodes) {
+    for (var index = 0; index < nodes.length; index++) {
+      final node = nodes[index];
+      if (node is _ImagePreviewAnchor) {
+        nodes[index] = node.image;
+      } else if (node is md.Element && node.children != null) {
+        _unwrapImagePreviews(node.children!);
+      }
+    }
+  }
+}
 
 /// Recognize a copied conversation URI in prose without linkifying code or
 /// interpreting partial/malformed URIs as navigation targets.
@@ -109,6 +177,9 @@ String? remoteFileLinkForPath(String path) {
 }
 
 String? remoteFilePathFromLink(String link) {
+  if (link.startsWith(_sandboxImagePrefix)) {
+    return sandboxImagePathFromLink(link);
+  }
   if (!link.startsWith(_remoteFileLinkPrefix)) return null;
   final token = link.substring(_remoteFileLinkPrefix.length);
   if (token.isEmpty ||
@@ -126,6 +197,48 @@ String? remoteFilePathFromLink(String link) {
     }
     return _isDownloadableRemoteFilePath(path) ? path : null;
   } catch (_) {
+    return null;
+  }
+}
+
+/// Maps a Codex artifact URI to a candidate path on the conversation's host.
+/// Only raster images under the artifact root qualify; existence is checked
+/// by the existing remote reader when tapped, never by a device URL handler.
+String? sandboxImagePathFromLink(String link) {
+  // Check the raw input before URI normalization (which can erase "..").
+  if (!link.startsWith(_sandboxImagePrefix) ||
+      link.length > _maxRemoteFilePathLength * 12 ||
+      link.contains('?') ||
+      link.contains('#')) {
+    return null;
+  }
+  try {
+    final decoded = <String>[];
+    for (final encoded
+        in link.substring(_sandboxImagePrefix.length).split('/')) {
+      // Decode consecutive escaped UTF-8 bytes, preserving literal Unicode
+      // and '+' in filenames. A lone '%' is invalid, not a second decode pass.
+      final part = encoded.replaceAllMapped(
+        _percentEscapes,
+        (match) => Uri.decodeComponent(match[0]!),
+      );
+      if (part.isEmpty ||
+          part == '.' ||
+          part == '..' ||
+          part.contains('/') ||
+          part.contains('\\') ||
+          part.runes.any((rune) => rune >= 0x80 && rune <= 0x9f)) {
+        return null;
+      }
+      decoded.add(part);
+    }
+    final path = '/mnt/data/${decoded.join('/')}';
+    return _isDownloadableRemoteFilePath(path) && isPreviewableImagePath(path)
+        ? path
+        : null;
+  } on ArgumentError {
+    return null;
+  } on FormatException {
     return null;
   }
 }

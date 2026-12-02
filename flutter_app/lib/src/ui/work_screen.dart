@@ -16,6 +16,7 @@ import '../app/app_controller.dart';
 import '../domain/conversation_deep_link.dart';
 import '../domain/models.dart';
 import '../platform/local_file_exporter.dart';
+import '../ssh/ssh_server_client.dart' show isMissingImageFile;
 import 'async_question_dialog.dart';
 import 'diagnostic_log_sheet.dart';
 import 'markdown_links.dart';
@@ -1239,7 +1240,11 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
       }
     } catch (error) {
       if (mounted && isCurrent()) {
-        _showNotice(context, _displayError(error, '无法加载图片'));
+        final message =
+            normalized.startsWith('/mnt/data/') && isMissingImageFile(error)
+            ? '当前服务器找不到图片：$normalized。若图片只在生成环境中，请让 AI 将它保存到服务器工作目录，再打开新链接。'
+            : _displayError(error, '无法加载图片');
+        _showNotice(context, message);
       }
     } finally {
       if (mounted && _imageLoadingPath == normalized) {
@@ -4846,6 +4851,8 @@ class _MarkdownMessage extends StatelessWidget {
             } else {
               unawaited(onOpenRemoteFile(remotePath));
             }
+          } else if (href.startsWith('sandbox:')) {
+            _showTransientNotice(context, '不支持此沙箱链接：只能预览 /mnt/data/ 下的图片');
           } else {
             unawaited(_confirmAndOpenLink(context, href));
           }

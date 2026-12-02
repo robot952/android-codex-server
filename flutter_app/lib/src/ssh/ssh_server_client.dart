@@ -131,6 +131,10 @@ bool isMissingRemoteDirectory(Object error) =>
     error is RemoteDirectoryUnavailable ||
     (error is SftpStatusError && error.code == SftpStatusCode.noSuchFile);
 
+bool isMissingImageFile(Object error) =>
+    error is PathNotFoundException ||
+    (error is SftpStatusError && error.code == SftpStatusCode.noSuchFile);
+
 /// Optional capability for running a shell program whose source is supplied
 /// through stdin instead of being exposed in the SSH exec command.
 abstract interface class RemoteServerScriptClient {

@@ -2435,6 +2435,88 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('previews sandbox image links and captions only when tapped', (
+    tester,
+  ) async {
+    const path = '/mnt/data/member-chat-preview/admin.png';
+    const missing = '/mnt/data/member-chat-preview/mobile.png';
+    final manager = ServerConnectionManager();
+    final controller = _LayoutController(_MemoryStore(), manager);
+    final exporter = _TrackingFileExporter();
+    final loads = <String>[];
+    addTearDown(manager.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appControllerProvider.overrideWith((ref) => controller)],
+        child: MaterialApp(
+          theme: buildCodexTheme(),
+          home: WorkScreen(
+            fileExporter: exporter,
+            onLoadRemoteImage: (path, {onProgress, forceReload = false}) async {
+              loads.add(path);
+              if (path == missing) {
+                throw const PathNotFoundException(
+                  missing,
+                  OSError('No such file', 2),
+                );
+              }
+              return base64Decode(
+                'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lE'
+                'QVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    controller.showState(
+      const AppUiState(
+        screen: AppScreen.work,
+        activeThread: AgentThread(id: 'sandbox-images'),
+        timeline: [
+          TimelineEntry(
+            id: 'preview',
+            kind: TimelineKind.agentMessage,
+            text:
+                '[查看原图](sandbox:$path)\n\n'
+                '![管理员端站内聊天示意图](sandbox:$path)\n\n'
+                '![会员手机端消息列表](sandbox:$missing)',
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(loads, isEmpty);
+
+    _linkRecognizer(tester, '查看原图').onTap!();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(loads, [path]);
+    await tester.tap(find.byTooltip('关闭图片'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('管理员端站内聊天示意图'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.byType(InteractiveViewer), findsOneWidget);
+    expect(loads, [path, path]);
+    await tester.tap(find.byTooltip('关闭图片'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('会员手机端消息列表'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(loads, [path, path, missing]);
+    expect(find.textContaining('当前服务器找不到图片：$missing'), findsOneWidget);
+    expect(find.byType(InteractiveViewer), findsNothing);
+    expect(find.text('打开链接'), findsNothing);
+    expect(find.text('只支持打开 HTTP 或 HTTPS 链接'), findsNothing);
+    expect(exporter.beginCalls, 0);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('shows remote image byte progress for a linked preview', (
     tester,
   ) async {
