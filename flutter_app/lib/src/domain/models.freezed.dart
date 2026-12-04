@@ -1492,7 +1492,7 @@ as bool,
 /// @nodoc
 mixin _$StoredProfiles {
 
- List<ServerProfile> get profiles; String? get selectedProfileId; Map<String, String> get composerDrafts; Map<String, ThreadModelPreference> get threadModelPreferences; Map<String, TurnTiming> get completedTurnTimings;
+ List<ServerProfile> get profiles; String? get selectedProfileId; Map<String, String> get composerDrafts; Map<String, ThreadModelPreference> get threadModelPreferences; Map<String, TurnTiming> get completedTurnTimings;@JsonKey(fromJson: _decodeConfigNoticeDigests) Map<String, String> get codexConfigNoticeDigests;
 /// Create a copy of StoredProfiles
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -1505,16 +1505,16 @@ $StoredProfilesCopyWith<StoredProfiles> get copyWith => _$StoredProfilesCopyWith
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is StoredProfiles&&const DeepCollectionEquality().equals(other.profiles, profiles)&&(identical(other.selectedProfileId, selectedProfileId) || other.selectedProfileId == selectedProfileId)&&const DeepCollectionEquality().equals(other.composerDrafts, composerDrafts)&&const DeepCollectionEquality().equals(other.threadModelPreferences, threadModelPreferences)&&const DeepCollectionEquality().equals(other.completedTurnTimings, completedTurnTimings));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is StoredProfiles&&const DeepCollectionEquality().equals(other.profiles, profiles)&&(identical(other.selectedProfileId, selectedProfileId) || other.selectedProfileId == selectedProfileId)&&const DeepCollectionEquality().equals(other.composerDrafts, composerDrafts)&&const DeepCollectionEquality().equals(other.threadModelPreferences, threadModelPreferences)&&const DeepCollectionEquality().equals(other.completedTurnTimings, completedTurnTimings)&&const DeepCollectionEquality().equals(other.codexConfigNoticeDigests, codexConfigNoticeDigests));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(profiles),selectedProfileId,const DeepCollectionEquality().hash(composerDrafts),const DeepCollectionEquality().hash(threadModelPreferences),const DeepCollectionEquality().hash(completedTurnTimings));
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(profiles),selectedProfileId,const DeepCollectionEquality().hash(composerDrafts),const DeepCollectionEquality().hash(threadModelPreferences),const DeepCollectionEquality().hash(completedTurnTimings),const DeepCollectionEquality().hash(codexConfigNoticeDigests));
 
 @override
 String toString() {
-  return 'StoredProfiles(profiles: $profiles, selectedProfileId: $selectedProfileId, composerDrafts: $composerDrafts, threadModelPreferences: $threadModelPreferences, completedTurnTimings: $completedTurnTimings)';
+  return 'StoredProfiles(profiles: $profiles, selectedProfileId: $selectedProfileId, composerDrafts: $composerDrafts, threadModelPreferences: $threadModelPreferences, completedTurnTimings: $completedTurnTimings, codexConfigNoticeDigests: $codexConfigNoticeDigests)';
 }
 
 
@@ -1525,7 +1525,7 @@ abstract mixin class $StoredProfilesCopyWith<$Res>  {
   factory $StoredProfilesCopyWith(StoredProfiles value, $Res Function(StoredProfiles) _then) = _$StoredProfilesCopyWithImpl;
 @useResult
 $Res call({
- List<ServerProfile> profiles, String? selectedProfileId, Map<String, String> composerDrafts, Map<String, ThreadModelPreference> threadModelPreferences, Map<String, TurnTiming> completedTurnTimings
+ List<ServerProfile> profiles, String? selectedProfileId, Map<String, String> composerDrafts, Map<String, ThreadModelPreference> threadModelPreferences, Map<String, TurnTiming> completedTurnTimings,@JsonKey(fromJson: _decodeConfigNoticeDigests) Map<String, String> codexConfigNoticeDigests
 });
 
 
@@ -1542,14 +1542,15 @@ class _$StoredProfilesCopyWithImpl<$Res>
 
 /// Create a copy of StoredProfiles
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? profiles = null,Object? selectedProfileId = freezed,Object? composerDrafts = null,Object? threadModelPreferences = null,Object? completedTurnTimings = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? profiles = null,Object? selectedProfileId = freezed,Object? composerDrafts = null,Object? threadModelPreferences = null,Object? completedTurnTimings = null,Object? codexConfigNoticeDigests = null,}) {
   return _then(_self.copyWith(
 profiles: null == profiles ? _self.profiles : profiles // ignore: cast_nullable_to_non_nullable
 as List<ServerProfile>,selectedProfileId: freezed == selectedProfileId ? _self.selectedProfileId : selectedProfileId // ignore: cast_nullable_to_non_nullable
 as String?,composerDrafts: null == composerDrafts ? _self.composerDrafts : composerDrafts // ignore: cast_nullable_to_non_nullable
 as Map<String, String>,threadModelPreferences: null == threadModelPreferences ? _self.threadModelPreferences : threadModelPreferences // ignore: cast_nullable_to_non_nullable
 as Map<String, ThreadModelPreference>,completedTurnTimings: null == completedTurnTimings ? _self.completedTurnTimings : completedTurnTimings // ignore: cast_nullable_to_non_nullable
-as Map<String, TurnTiming>,
+as Map<String, TurnTiming>,codexConfigNoticeDigests: null == codexConfigNoticeDigests ? _self.codexConfigNoticeDigests : codexConfigNoticeDigests // ignore: cast_nullable_to_non_nullable
+as Map<String, String>,
   ));
 }
 
@@ -1634,10 +1635,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings, @JsonKey(fromJson: _decodeConfigNoticeDigests)  Map<String, String> codexConfigNoticeDigests)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _StoredProfiles() when $default != null:
-return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings);case _:
+return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings,_that.codexConfigNoticeDigests);case _:
   return orElse();
 
 }
@@ -1655,10 +1656,10 @@ return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_tha
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings, @JsonKey(fromJson: _decodeConfigNoticeDigests)  Map<String, String> codexConfigNoticeDigests)  $default,) {final _that = this;
 switch (_that) {
 case _StoredProfiles():
-return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings);case _:
+return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings,_that.codexConfigNoticeDigests);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -1675,10 +1676,10 @@ return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_tha
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( List<ServerProfile> profiles,  String? selectedProfileId,  Map<String, String> composerDrafts,  Map<String, ThreadModelPreference> threadModelPreferences,  Map<String, TurnTiming> completedTurnTimings, @JsonKey(fromJson: _decodeConfigNoticeDigests)  Map<String, String> codexConfigNoticeDigests)?  $default,) {final _that = this;
 switch (_that) {
 case _StoredProfiles() when $default != null:
-return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings);case _:
+return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_that.threadModelPreferences,_that.completedTurnTimings,_that.codexConfigNoticeDigests);case _:
   return null;
 
 }
@@ -1690,7 +1691,7 @@ return $default(_that.profiles,_that.selectedProfileId,_that.composerDrafts,_tha
 @JsonSerializable()
 
 class _StoredProfiles implements StoredProfiles {
-  const _StoredProfiles({final  List<ServerProfile> profiles = const <ServerProfile>[], this.selectedProfileId, final  Map<String, String> composerDrafts = const <String, String>{}, final  Map<String, ThreadModelPreference> threadModelPreferences = const <String, ThreadModelPreference>{}, final  Map<String, TurnTiming> completedTurnTimings = const <String, TurnTiming>{}}): _profiles = profiles,_composerDrafts = composerDrafts,_threadModelPreferences = threadModelPreferences,_completedTurnTimings = completedTurnTimings;
+  const _StoredProfiles({final  List<ServerProfile> profiles = const <ServerProfile>[], this.selectedProfileId, final  Map<String, String> composerDrafts = const <String, String>{}, final  Map<String, ThreadModelPreference> threadModelPreferences = const <String, ThreadModelPreference>{}, final  Map<String, TurnTiming> completedTurnTimings = const <String, TurnTiming>{}, @JsonKey(fromJson: _decodeConfigNoticeDigests) final  Map<String, String> codexConfigNoticeDigests = const <String, String>{}}): _profiles = profiles,_composerDrafts = composerDrafts,_threadModelPreferences = threadModelPreferences,_completedTurnTimings = completedTurnTimings,_codexConfigNoticeDigests = codexConfigNoticeDigests;
   factory _StoredProfiles.fromJson(Map<String, dynamic> json) => _$StoredProfilesFromJson(json);
 
  final  List<ServerProfile> _profiles;
@@ -1722,6 +1723,13 @@ class _StoredProfiles implements StoredProfiles {
   return EqualUnmodifiableMapView(_completedTurnTimings);
 }
 
+ final  Map<String, String> _codexConfigNoticeDigests;
+@override@JsonKey(fromJson: _decodeConfigNoticeDigests) Map<String, String> get codexConfigNoticeDigests {
+  if (_codexConfigNoticeDigests is EqualUnmodifiableMapView) return _codexConfigNoticeDigests;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableMapView(_codexConfigNoticeDigests);
+}
+
 
 /// Create a copy of StoredProfiles
 /// with the given fields replaced by the non-null parameter values.
@@ -1736,16 +1744,16 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _StoredProfiles&&const DeepCollectionEquality().equals(other._profiles, _profiles)&&(identical(other.selectedProfileId, selectedProfileId) || other.selectedProfileId == selectedProfileId)&&const DeepCollectionEquality().equals(other._composerDrafts, _composerDrafts)&&const DeepCollectionEquality().equals(other._threadModelPreferences, _threadModelPreferences)&&const DeepCollectionEquality().equals(other._completedTurnTimings, _completedTurnTimings));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _StoredProfiles&&const DeepCollectionEquality().equals(other._profiles, _profiles)&&(identical(other.selectedProfileId, selectedProfileId) || other.selectedProfileId == selectedProfileId)&&const DeepCollectionEquality().equals(other._composerDrafts, _composerDrafts)&&const DeepCollectionEquality().equals(other._threadModelPreferences, _threadModelPreferences)&&const DeepCollectionEquality().equals(other._completedTurnTimings, _completedTurnTimings)&&const DeepCollectionEquality().equals(other._codexConfigNoticeDigests, _codexConfigNoticeDigests));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_profiles),selectedProfileId,const DeepCollectionEquality().hash(_composerDrafts),const DeepCollectionEquality().hash(_threadModelPreferences),const DeepCollectionEquality().hash(_completedTurnTimings));
+int get hashCode => Object.hash(runtimeType,const DeepCollectionEquality().hash(_profiles),selectedProfileId,const DeepCollectionEquality().hash(_composerDrafts),const DeepCollectionEquality().hash(_threadModelPreferences),const DeepCollectionEquality().hash(_completedTurnTimings),const DeepCollectionEquality().hash(_codexConfigNoticeDigests));
 
 @override
 String toString() {
-  return 'StoredProfiles(profiles: $profiles, selectedProfileId: $selectedProfileId, composerDrafts: $composerDrafts, threadModelPreferences: $threadModelPreferences, completedTurnTimings: $completedTurnTimings)';
+  return 'StoredProfiles(profiles: $profiles, selectedProfileId: $selectedProfileId, composerDrafts: $composerDrafts, threadModelPreferences: $threadModelPreferences, completedTurnTimings: $completedTurnTimings, codexConfigNoticeDigests: $codexConfigNoticeDigests)';
 }
 
 
@@ -1756,7 +1764,7 @@ abstract mixin class _$StoredProfilesCopyWith<$Res> implements $StoredProfilesCo
   factory _$StoredProfilesCopyWith(_StoredProfiles value, $Res Function(_StoredProfiles) _then) = __$StoredProfilesCopyWithImpl;
 @override @useResult
 $Res call({
- List<ServerProfile> profiles, String? selectedProfileId, Map<String, String> composerDrafts, Map<String, ThreadModelPreference> threadModelPreferences, Map<String, TurnTiming> completedTurnTimings
+ List<ServerProfile> profiles, String? selectedProfileId, Map<String, String> composerDrafts, Map<String, ThreadModelPreference> threadModelPreferences, Map<String, TurnTiming> completedTurnTimings,@JsonKey(fromJson: _decodeConfigNoticeDigests) Map<String, String> codexConfigNoticeDigests
 });
 
 
@@ -1773,14 +1781,15 @@ class __$StoredProfilesCopyWithImpl<$Res>
 
 /// Create a copy of StoredProfiles
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? profiles = null,Object? selectedProfileId = freezed,Object? composerDrafts = null,Object? threadModelPreferences = null,Object? completedTurnTimings = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? profiles = null,Object? selectedProfileId = freezed,Object? composerDrafts = null,Object? threadModelPreferences = null,Object? completedTurnTimings = null,Object? codexConfigNoticeDigests = null,}) {
   return _then(_StoredProfiles(
 profiles: null == profiles ? _self._profiles : profiles // ignore: cast_nullable_to_non_nullable
 as List<ServerProfile>,selectedProfileId: freezed == selectedProfileId ? _self.selectedProfileId : selectedProfileId // ignore: cast_nullable_to_non_nullable
 as String?,composerDrafts: null == composerDrafts ? _self._composerDrafts : composerDrafts // ignore: cast_nullable_to_non_nullable
 as Map<String, String>,threadModelPreferences: null == threadModelPreferences ? _self._threadModelPreferences : threadModelPreferences // ignore: cast_nullable_to_non_nullable
 as Map<String, ThreadModelPreference>,completedTurnTimings: null == completedTurnTimings ? _self._completedTurnTimings : completedTurnTimings // ignore: cast_nullable_to_non_nullable
-as Map<String, TurnTiming>,
+as Map<String, TurnTiming>,codexConfigNoticeDigests: null == codexConfigNoticeDigests ? _self._codexConfigNoticeDigests : codexConfigNoticeDigests // ignore: cast_nullable_to_non_nullable
+as Map<String, String>,
   ));
 }
 

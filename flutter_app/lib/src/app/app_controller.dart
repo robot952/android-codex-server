@@ -10,6 +10,7 @@ import 'package:synchronized/synchronized.dart';
 
 import '../agent/agent_connection_manager.dart';
 import '../agent/codex_agent_client.dart';
+import '../agent/codex_config_notice.dart';
 import '../agent/codex_global_settings.dart';
 import '../agent/codex_version_catalog.dart';
 import '../agent/npm_version_catalog.dart';
@@ -199,6 +200,8 @@ class AppController extends StateNotifier<AppUiState> {
   final Map<AgentConnectionKey, int> _versionChangeRevisions = {};
   final StreamController<TurnCompletion> _turnCompletionController =
       StreamController<TurnCompletion>.broadcast(sync: true);
+  final _configNotices = StreamController<String>.broadcast(sync: true);
+  final Map<String, String> _pendingConfigNoticeDigests = {};
   final TurnCompletionDeduplicator _turnCompletionDeduplicator =
       TurnCompletionDeduplicator();
   // Coalesce completion echoes by lane, connection epoch and thread. Keep
@@ -323,6 +326,8 @@ class AppController extends StateNotifier<AppUiState> {
   /// current app lifecycle.
   Stream<TurnCompletion> get turnCompletions =>
       _turnCompletionController.stream;
+
+  Stream<String> get codexConfigNotices => _configNotices.stream;
 
   BackgroundConnectionIntent get backgroundConnectionIntent {
     final hosts = _retainedHostConnections.toList()..sort();
@@ -4343,13 +4348,16 @@ class AppController extends StateNotifier<AppUiState> {
           : null;
       // A fresh cursor can revisit cached turns. Their live entries are newer
       // than this page and must win while missing older rows are prepended.
-      final merged = _isolateSubAgentTimeline(
+      final history = _isolateSubAgentTimeline(
         key,
         thread,
         _normalizeResumedTimeline(
           mergeOlderTimelinePage(older: childPage, current: state.timeline),
         ),
       );
+      final merged = key.agent == AgentKind.codex
+          ? stripLegacyCodexConfigNotices(history)
+          : history;
       state = state.copyWith(
         timeline: merged,
         olderTurnsCursor: nextCursor,
@@ -5785,13 +5793,16 @@ class AppController extends StateNotifier<AppUiState> {
             (activeAgentName == null || activeAgentName.trim().isEmpty)
         ? snapshot.thread.title
         : activeAgentName;
-    final timeline = _isolateSubAgentTimeline(
+    final history = _isolateSubAgentTimeline(
       key,
       snapshot.thread,
       loading
           ? _markLegacyCompactionNotices(snapshot.timeline)
           : snapshot.timeline,
     );
+    final timeline = key.agent == AgentKind.codex
+        ? stripLegacyCodexConfigNotices(history)
+        : history;
     _rememberSpawnedAgents(key, snapshot.thread.id, timeline);
     final active = _isActiveKey(key);
     final preference = active && snapshot.thread.id.isNotEmpty
@@ -6671,11 +6682,14 @@ class AppController extends StateNotifier<AppUiState> {
         );
         return;
       }
-      final timeline = _isolateSubAgentTimeline(
+      final history = _isolateSubAgentTimeline(
         key,
         thread,
         _markLegacyCompactionNotices(snapshot.timeline),
       );
+      final timeline = key.agent == AgentKind.codex
+          ? stripLegacyCodexConfigNotices(history)
+          : history;
       cache.put(
         snapshot.thread,
         timeline,
@@ -8243,6 +8257,19 @@ class AppController extends StateNotifier<AppUiState> {
           );
         }
       case RemoteAgentNotification(:final message):
+        if (envelope.key.agent == AgentKind.codex) {
+          final notice = codexConfigNoticeMessage(message);
+          if (notice != null) {
+            final generation = _agents.remoteGeneration(envelope.key);
+            if (active &&
+                (generation == null || generation == message.generation) &&
+                (_notificationThreadId(message).isEmpty ||
+                    _notificationTargetsVisibleThread(envelope.key, message))) {
+              _showConfigNoticeOnce(envelope.key.profileId, notice);
+            }
+            return; // A server advisory is never a conversation entry.
+          }
+        }
         if (message.method == 'serverRequest/resolved') {
           final id = CodexRequestId.tryParse(message.params['requestId']);
           final threadId = _requestString(message.params, const ['threadId']);
@@ -8828,6 +8855,42 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  void _showConfigNoticeOnce(String profileId, String message) {
+    if (!_configNotices.hasListener) return;
+    final profile = state.profiles.firstWhereOrNull((p) => p.id == profileId);
+    if (profile == null) return;
+    final digest = codexConfigNoticeDigest(message);
+    final lastDigest =
+        _pendingConfigNoticeDigests[profileId] ??
+        _stored.codexConfigNoticeDigests[profileId];
+    if (lastDigest == digest) return;
+
+    // Reserve synchronously: initialize and resume can deliver identical
+    // warnings before the secure-store write has even started.
+    _pendingConfigNoticeDigests[profileId] = digest;
+    _configNotices.add(message);
+    unawaited(
+      _persist((stored) {
+        final current = stored.profiles.firstWhereOrNull(
+          (p) => p.id == profileId,
+        );
+        if (current == null ||
+            !current.hasSameConnectionIdentity(profile) ||
+            _pendingConfigNoticeDigests[profileId] != digest) {
+          return stored;
+        }
+        final digests = Map.of(stored.codexConfigNoticeDigests)
+          ..remove(profileId)
+          ..[profileId] = digest;
+        return stored.copyWith(codexConfigNoticeDigests: digests);
+      }).whenComplete(() {
+        if (_pendingConfigNoticeDigests[profileId] == digest) {
+          _pendingConfigNoticeDigests.remove(profileId);
+        }
+      }),
+    );
+  }
+
   bool _notificationTargetsVisibleThread(
     AgentConnectionKey key,
     CodexRpcNotification message,
@@ -9204,6 +9267,7 @@ class AppController extends StateNotifier<AppUiState> {
     unawaited(_agentConnectionSubscription.cancel());
     unawaited(_agentEventSubscription.cancel());
     unawaited(_turnCompletionController.close());
+    unawaited(_configNotices.close());
     if (_ownsAgentConnections) unawaited(_agents.close());
     super.dispose();
   }
@@ -10326,6 +10390,10 @@ StoredProfiles _removeProfileScopedData(
   StoredProfiles stored,
   String profileId,
 ) => stored.copyWith(
+  codexConfigNoticeDigests: _withoutMapKey(
+    stored.codexConfigNoticeDigests,
+    profileId,
+  ),
   composerDrafts: _withoutProfileEntries(stored.composerDrafts, profileId),
   threadModelPreferences: _withoutProfileEntries(
     stored.threadModelPreferences,

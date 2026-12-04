@@ -244,6 +244,9 @@ _StoredProfiles _$StoredProfilesFromJson(Map<String, dynamic> json) =>
                 MapEntry(k, TurnTiming.fromJson(e as Map<String, dynamic>)),
           ) ??
           const <String, TurnTiming>{},
+      codexConfigNoticeDigests: json['codexConfigNoticeDigests'] == null
+          ? const <String, String>{}
+          : _decodeConfigNoticeDigests(json['codexConfigNoticeDigests']),
     );
 
 Map<String, dynamic> _$StoredProfilesToJson(_StoredProfiles instance) =>
@@ -253,4 +256,5 @@ Map<String, dynamic> _$StoredProfilesToJson(_StoredProfiles instance) =>
       'composerDrafts': instance.composerDrafts,
       'threadModelPreferences': instance.threadModelPreferences,
       'completedTurnTimings': instance.completedTurnTimings,
+      'codexConfigNoticeDigests': instance.codexConfigNoticeDigests,
     };

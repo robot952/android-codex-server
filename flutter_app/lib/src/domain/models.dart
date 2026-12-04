@@ -235,11 +235,23 @@ abstract class StoredProfiles with _$StoredProfiles {
     Map<String, ThreadModelPreference> threadModelPreferences,
     @Default(<String, TurnTiming>{})
     Map<String, TurnTiming> completedTurnTimings,
+    @JsonKey(fromJson: _decodeConfigNoticeDigests)
+    @Default(<String, String>{})
+    Map<String, String> codexConfigNoticeDigests,
   }) = _StoredProfiles;
 
   factory StoredProfiles.fromJson(Map<String, Object?> json) =>
       _$StoredProfilesFromJson(json);
 }
+
+// An invalid optional warning marker must not prevent loading the profiles.
+Map<String, String> _decodeConfigNoticeDigests(Object? value) =>
+    value is Map<String, dynamic>
+    ? {
+        for (final e in value.entries)
+          if (e.value is String) e.key: e.value as String,
+      }
+    : const {};
 
 enum ConnectionPhase {
   disconnected,

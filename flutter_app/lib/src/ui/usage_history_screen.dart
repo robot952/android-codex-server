@@ -18,7 +18,7 @@ String usageTokenLabel(int? value, {bool compact = true}) {
   if (!compact || value < 1000) return '$value';
   if (value < 1000000) return '${(value / 1000).toStringAsFixed(1)}k';
   if (value < 1000000000) return '${(value / 1000000).toStringAsFixed(1)}M';
-  return '${(value / 1000000000).toStringAsFixed(1)}G';
+  return '${(value / 1000000000).toStringAsFixed(1)}B';
 }
 
 String usageDurationLabel(int? millis) {

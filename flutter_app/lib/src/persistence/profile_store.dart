@@ -64,6 +64,7 @@ class SecureProfileStore implements ProfileStore {
   static const maxDraftLength = 100_000;
   static const maxThreadModelPreferences = 512;
   static const maxCompletedTurnTimings = 512;
+  static const maxCodexConfigNoticeDigests = 128;
 
   final FlutterSecureStorage _storage;
   final LegacyProfileImporter _legacyImporter;
@@ -127,6 +128,8 @@ class SecureProfileStore implements ProfileStore {
   }
 }
 
+final _sha256Hex = RegExp(r'^[0-9a-f]{64}$');
+
 StoredProfiles normalizeStoredProfiles(StoredProfiles value) {
   final seen = <String>{};
   final profiles = <ServerProfile>[];
@@ -177,6 +180,13 @@ StoredProfiles normalizeStoredProfiles(StoredProfiles value) {
   return value.copyWith(
     profiles: profiles,
     selectedProfileId: selected,
+    codexConfigNoticeDigests: _boundedMap({
+      for (final entry in value.codexConfigNoticeDigests.entries)
+        if (seen.contains(entry.key) &&
+            entry.value.length == 64 &&
+            _sha256Hex.hasMatch(entry.value))
+          entry.key: entry.value,
+    }, SecureProfileStore.maxCodexConfigNoticeDigests),
     composerDrafts: _boundedMap(
       _normalizeAgentStorageKeys(
         value.composerDrafts.map(

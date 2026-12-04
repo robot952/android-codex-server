@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.221+353，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.222+354，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -909,6 +909,7 @@ Claude bridge 使用真实 assistant message ID 聚合 start/delta/final usage�
 该条展示 `—` 且不计入净输入汇总，参与笔数随筛选变化。原始持久化输入、总 Token、缓存率及上下文
 圆环维持含缓存语义，避免重复扣减；历史记录直接使用新显示规则。清空需二次确认，删除所有日期的
 本机明细，不删对话或中断请求；保留有界身份哈希，避免已清空记录被重复通知恢复。两个入口共用同一页。
+统计和对话状态条按十进制缩写 Token 数量：千为 k、百万为 M、十亿为 B。缩写不改变原始计数或字节单位。
 
 数据位于应用私有支持目录 `request_usage_v1.json`，只含数值、时间、模型和不含 URL 的作用域 ID，
 不保存提示/回答、服务器地址、Key 或原始通知。最多近 90 天/10000 笔及 20000 个已删除身份哈希，文件
@@ -1201,6 +1202,11 @@ MethodChannel 结果统一回主线程。安装前检查下载文件位于应用
 远端 stderr 会去除 ANSI/控制字符并写入有界 Debug 诊断日志，不能用原始 JSON/Rust 日志或环境警告遮挡
 仍可用的会话；真正断线、认证失败和不可恢复错误仍明确显示。上述后台、通知、终端、文件和日志实现仍需在目标
 Android 设备上验证通知权限、文件选择器、键盘、厂商后台限制和长时运行行为。
+
+Codex 对未识别配置项的同一报告既可能在初始化时以 `configWarning` 发出，又可能在恢复对话时以
+`warning` 重发。App 按当前服务器和警告内容的 SHA-256 摘要只提示一次，详情可在提示条打开；
+切换对话、重连或重启不会重复提示，忽略的配置项变更可再次提示。旧缓存中的同类系统提示不再显示，
+引用警告的聊天正文、其他警告、错误和 Debug 原始日志不受影响。
 
 ### 10.1 本机 Linux 实验模式
 

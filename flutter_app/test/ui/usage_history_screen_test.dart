@@ -19,6 +19,10 @@ void main() {
     expect(usageTokenLabel(106900), '106.9k');
     expect(usageTokenLabel(236782), '236.8k');
     expect(usageTokenLabel(1000000), '1.0M');
+    expect(usageTokenLabel(999_900_000), '999.9M');
+    expect(usageTokenLabel(1_000_000_000), '1.0B');
+    expect(usageTokenLabel(1_100_000_000), '1.1B');
+    expect(usageTokenLabel(1_100_000_000, compact: false), '1100000000');
   });
   testWidgets(
     'filters all four local date ranges and clear requires confirmation',

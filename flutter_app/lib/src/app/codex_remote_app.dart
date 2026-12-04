@@ -71,6 +71,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
   String? _backgroundMetricsPollingKey;
   bool _backgroundMetricsExpired = false;
   StreamSubscription<TurnCompletion>? _completionSubscription;
+  StreamSubscription<String>? _configNoticeSubscription;
   StreamSubscription<CompletedThreadNavigation>? _navigationSubscription;
   final _conversationLinks = ConversationLinkBridge();
   String? _backgroundProtectionSignature;
@@ -93,6 +94,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
     _completionSubscription = controller.turnCompletions.listen(
       _handleTurnCompletion,
     );
+    _listenForConfigNotices(controller);
     _navigationSubscription = turnCompletionNotifier.navigationEvents.listen(
       _handleCompletedThreadNavigation,
     );
@@ -163,6 +165,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
     final previous = _lifecycleState;
     _lifecycleState = state;
     final controller = ref.read(appControllerProvider.notifier);
+    _listenForConfigNotices(controller);
     controller.diagnosticLogger.info(
       'Lifecycle',
       'state from=${previous.name} to=${state.name}',
@@ -191,11 +194,54 @@ class _AppRootState extends ConsumerState<_AppRoot>
     _backgroundMetricsTimer?.cancel();
     _backgroundMetricsExpiryTimer?.cancel();
     unawaited(_completionSubscription?.cancel());
+    unawaited(_configNoticeSubscription?.cancel());
     unawaited(_navigationSubscription?.cancel());
     _conversationLinks.stop();
     backgroundConnectionBridge.unregisterHeartbeat();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _listenForConfigNotices(AppController controller) {
+    if (_lifecycleState != AppLifecycleState.resumed) {
+      unawaited(_configNoticeSubscription?.cancel());
+      _configNoticeSubscription = null;
+      return;
+    }
+    _configNoticeSubscription ??= controller.codexConfigNotices.listen((
+      message,
+    ) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Codex 忽略了未识别的配置项。'),
+            action: SnackBarAction(
+              label: '详情',
+              onPressed: () {
+                if (!mounted) return;
+                showDialog<void>(
+                  context: context,
+                  builder: (dialogContext) => AlertDialog(
+                    title: const Text('Codex 配置提示'),
+                    content: SingleChildScrollView(
+                      child: SelectableText(message),
+                    ),
+                    actions: [
+                      TextButton(
+                        onPressed: () => Navigator.pop(dialogContext),
+                        child: const Text('关闭'),
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+      });
+      WidgetsBinding.instance.ensureVisualUpdate();
+    });
   }
 
   @override

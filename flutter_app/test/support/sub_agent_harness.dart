@@ -7,6 +7,7 @@ import 'package:codex_remote/src/agent/codex_agent_client.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/persistence/profile_store.dart';
+import 'package:codex_remote/src/persistence/thread_snapshot_store.dart';
 import 'package:codex_remote/src/ssh/server_connection_manager.dart';
 
 import 'user_input_harness.dart' show QuestionHost, drain;
@@ -239,20 +240,36 @@ class SubAgentSession implements CodexSession {
 }
 
 class SubAgentHarness {
-  SubAgentHarness({SubAgentSession? session})
-    : session = session ?? SubAgentSession() {
+  SubAgentHarness({
+    SubAgentSession? session,
+    SubAgentStore? store,
+    this.snapshots,
+  }) : session = session ?? SubAgentSession(),
+       store = store ?? SubAgentStore() {
     this.session.addThread('parent', title: '协作测试');
     this.session.threads['parent']!['source'] = 'vscode';
   }
 
   final SubAgentSession session;
+  final SubAgentStore store;
+  final ThreadSnapshotStore? snapshots;
   final hosts = ServerConnectionManager(clientFactory: QuestionHost.new);
   late final client = CodexAgentClient(sessionOpener: (_, _) async => session);
   late final agents = AgentConnectionManager(
     hosts,
     clientFactory: (_) => client,
   );
-  late final controller = AppController(SubAgentStore(), hosts, agents);
+  late final controller = AppController(
+    store,
+    hosts,
+    agents,
+    null,
+    null,
+    null,
+    null,
+    null,
+    snapshots,
+  );
 
   Future<void> start() async {
     await controller.requestConnect(subAgentProfile);

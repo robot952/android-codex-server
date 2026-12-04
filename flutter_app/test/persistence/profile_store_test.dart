@@ -99,6 +99,65 @@ void main() {
     );
   });
 
+  test(
+    'Codex config notice markers survive restart without storing the message',
+    () async {
+      const storage = FlutterSecureStorage();
+      final store = SecureProfileStore(
+        storage: storage,
+        legacyImporter: _LegacyImporter(null),
+      );
+      const sha =
+          '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+      await storage.write(
+        key: SecureProfileStore.storageKey,
+        value: jsonEncode({
+          'profiles': [
+            {'id': 'live'},
+            {'id': 'bad'},
+            {'id': 'wrong-type'},
+          ],
+        }),
+      );
+      final legacy = await store.load();
+      expect(legacy.codexConfigNoticeDigests, isEmpty);
+      final raw = legacy.toJson()
+        ..['codexConfigNoticeDigests'] = {
+          'live': sha,
+          'deleted': sha,
+          'bad': sha.toUpperCase(),
+          'wrong-type': 42,
+        };
+      await storage.write(
+        key: SecureProfileStore.storageKey,
+        value: jsonEncode(raw),
+      );
+      final restored = await store.load();
+      expect(restored.profiles, hasLength(3));
+      expect(restored.codexConfigNoticeDigests, {'live': sha});
+      await store.save(
+        restored.copyWith(profiles: [const ServerProfile(id: 'replacement')]),
+      );
+      expect((await store.load()).codexConfigNoticeDigests, isEmpty);
+    },
+  );
+
+  test(
+    'Codex config notice marker capacity retains newest profile entries',
+    () {
+      const max = SecureProfileStore.maxCodexConfigNoticeDigests;
+      final sha = 'a' * 64;
+      final ids = [for (var i = 0; i <= max; i++) '$i'];
+      final normalized = normalizeStoredProfiles(
+        StoredProfiles(
+          profiles: [for (final id in ids) ServerProfile(id: id)],
+          codexConfigNoticeDigests: {for (final id in ids) id: sha},
+        ),
+      );
+      expect(normalized.codexConfigNoticeDigests.keys, ids.skip(1));
+    },
+  );
+
   test('new Codex default fills missing versions without replacing pins', () {
     expect(ServerProfile.create().codexVersion, '0.171.0');
     expect(ServerProfile.fromJson({'id': 'legacy'}).codexVersion, '0.171.0');
