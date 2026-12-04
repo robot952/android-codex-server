@@ -98,42 +98,56 @@ class TurnCompletionDeduplicator {
   }
 }
 
-/// Tracks thread ids learned from timeline/list payloads so child-agent
-/// completions do not produce user-facing notifications.
+enum ThreadRole { unknown, root, child }
+
+ThreadRole threadRoleFromSource(String source) => switch (source
+    .trim()
+    .toLowerCase()
+    .replaceAll('_', '')
+    .replaceAll('-', '')) {
+  'subagent' => ThreadRole.child,
+  'cli' || 'vscode' || 'exec' || 'appserver' => ThreadRole.root,
+  _ => ThreadRole.unknown,
+};
+
+/// Roles are scoped to one server and agent. Actual session metadata takes
+/// precedence over evidence inferred from a spawn row in a timeline.
 class SubAgentThreadRegistry {
   SubAgentThreadRegistry({this.maxEntries = 1024}) : assert(maxEntries > 0);
 
   final int maxEntries;
-  final Set<String> _knownThreads = <String>{};
+  final Map<(AgentConnectionKey, String), ThreadRole> _roles = {};
 
+  /// An actual spawn is evidence of a child, unless metadata says otherwise.
   void remember(AgentConnectionKey key, String threadId) {
-    final normalized = threadId.trim();
-    if (normalized.isEmpty) return;
-    _knownThreads.add(
-      '${key.profileId}\u0000${key.agent.storageKeySegment}\u0000$normalized',
-    );
-    while (_knownThreads.length > maxEntries) {
-      _knownThreads.remove(_knownThreads.first);
+    if (roleOf(key, threadId) == ThreadRole.unknown) {
+      _store(key, threadId, ThreadRole.child);
     }
   }
 
-  bool contains(AgentConnectionKey key, String threadId) {
-    final normalized = threadId.trim();
-    return normalized.isNotEmpty &&
-        _knownThreads.contains(
-          '${key.profileId}\u0000${key.agent.storageKeySegment}\u0000$normalized',
-        );
+  void rememberSource(AgentConnectionKey key, String threadId, String source) {
+    final role = threadRoleFromSource(source);
+    if (role != ThreadRole.unknown) _store(key, threadId, role);
   }
+
+  void _store(AgentConnectionKey key, String threadId, ThreadRole role) {
+    final id = threadId.trim();
+    if (id.isEmpty || id.length > 512) return;
+    final identity = (key, id);
+    _roles.remove(identity);
+    _roles[identity] = role;
+    if (_roles.length > maxEntries) _roles.remove(_roles.keys.first);
+  }
+
+  ThreadRole roleOf(AgentConnectionKey key, String threadId) =>
+      _roles[(key, threadId.trim())] ?? ThreadRole.unknown;
+
+  bool contains(AgentConnectionKey key, String threadId) =>
+      roleOf(key, threadId) == ThreadRole.child;
 }
 
-bool isSubAgentThreadSource(String source) {
-  final normalized = source
-      .trim()
-      .toLowerCase()
-      .replaceAll('_', '')
-      .replaceAll('-', '');
-  return normalized == 'subagent';
-}
+bool isSubAgentThreadSource(String source) =>
+    threadRoleFromSource(source) == ThreadRole.child;
 
 /// Stable notification ids avoid replacing a different server's notification
 /// when the process is restarted.  Dart's [Object.hash] is deliberately not

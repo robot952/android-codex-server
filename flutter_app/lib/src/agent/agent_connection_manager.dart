@@ -431,6 +431,24 @@ class AgentConnectionManager {
     return request;
   }
 
+  Future<AgentThread?> readThreadMetadata(
+    AgentConnectionKey key,
+    String threadId,
+  ) async {
+    final entry = _requireConnected(key);
+    final generation = entry.generation;
+    final client = entry.client;
+    if (client is! RemoteAgentThreadMetadataClient) return null;
+    final thread = await (client as RemoteAgentThreadMetadataClient)
+        .readThreadMetadata(threadId);
+    if (!_isCurrent(key, entry) ||
+        entry.generation != generation ||
+        thread.id != threadId) {
+      throw StateError('会话信息已失效');
+    }
+    return thread;
+  }
+
   /// Reads an existing thread without resuming it or taking writer ownership.
   /// Externally-owned pages use this method for live, read-only refreshes.
   Future<AgentSession> readThread(

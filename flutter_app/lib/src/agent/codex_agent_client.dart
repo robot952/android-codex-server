@@ -389,6 +389,7 @@ class CodexAgentClient
         RemoteAgentThreadPaginationClient,
         RemoteAgentThreadCountClient,
         RemoteAgentThreadInspectionClient,
+        RemoteAgentThreadMetadataClient,
         RemoteAgentHistoryDetailsClient,
         RemoteAgentTurnClient,
         RemoteAgentSteerClient,
@@ -1105,6 +1106,39 @@ class CodexAgentClient
   @override
   Future<AgentSession> readThread(String threadId) => _readThread(threadId);
 
+  Future<Map<String, Object?>> _readThreadHeader(String threadId) async {
+    final scope = _requireScope();
+    return _startTiming(
+      'agent_read_metadata',
+      _connectedProfile,
+      threadId: threadId,
+      generation: scope.value,
+    ).run(() async {
+      final response = await _request(
+        scope.request(
+          'thread/read',
+          params: {'threadId': threadId, 'includeTurns': false},
+        ),
+        timeout: threadRequestTimeout,
+      );
+      final result = response.resultOrThrow();
+      if (!scope.isCurrent || result is! Map || result['thread'] is! Map) {
+        throw StateError('会话元数据无效');
+      }
+      return Map<String, Object?>.from(result['thread'] as Map)
+        ..remove('turns');
+    });
+  }
+
+  @override
+  Future<AgentThread> readThreadMetadata(String threadId) async {
+    final thread = CodexPayloadParser.parseThread(
+      await _readThreadHeader(threadId),
+    );
+    if (thread == null || thread.id != threadId) throw StateError('会话标识不匹配');
+    return thread;
+  }
+
   @override
   Future<AgentSession> resumeCachedThread(
     AgentSession snapshot, {
@@ -1203,27 +1237,7 @@ class CodexAgentClient
     if (projected != null) return projected;
     // Read metadata and the latest bounded page. Loading a child must neither
     // resume its runtime nor download thousands of inherited parent turns.
-    final thread =
-        await _startTiming(
-          'agent_read_metadata',
-          _connectedProfile,
-          threadId: threadId,
-          generation: scope.value,
-        ).run(() async {
-          final metadata = await _request(
-            scope.request(
-              'thread/read',
-              params: {'threadId': threadId, 'includeTurns': false},
-            ),
-            timeout: threadRequestTimeout,
-          );
-          final result = metadata.resultOrThrow();
-          if (result is! Map || result['thread'] is! Map) {
-            throw StateError('子会话元数据无效');
-          }
-          return Map<String, Object?>.from(result['thread'] as Map)
-            ..remove('turns');
-        });
+    final thread = await _readThreadHeader(threadId);
     const attempts = [
       (view: 'full', limit: 1),
       (view: 'summary', limit: 1),

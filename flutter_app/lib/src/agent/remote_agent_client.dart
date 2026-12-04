@@ -63,6 +63,11 @@ abstract interface class RemoteAgentThreadInspectionClient {
   Future<AgentSession> readThread(String threadId);
 }
 
+/// Looks up the origin of a thread without fetching its history or resuming it.
+abstract interface class RemoteAgentThreadMetadataClient {
+  Future<AgentThread> readThreadMetadata(String threadId);
+}
+
 abstract interface class RemoteAgentHistoryDetailsClient {
   Future<AgentHistoryDetails> readHistoryItem({
     required String threadId,

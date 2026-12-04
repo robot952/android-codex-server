@@ -71,6 +71,27 @@ void main() {
     expect(isSubAgentThreadSource('appServer'), isFalse);
   });
 
+  test(
+    'actual root identity overrides and survives inferred child evidence',
+    () {
+      final registry = SubAgentThreadRegistry(maxEntries: 2);
+      const key = AgentConnectionKey(profileId: 'one', agent: AgentKind.codex);
+      registry.remember(key, 'candidate');
+      expect(registry.roleOf(key, 'candidate'), ThreadRole.child);
+      registry.rememberSource(key, 'candidate', 'vscode');
+      registry.remember(key, 'candidate');
+      registry.rememberSource(key, 'candidate', 'unknown');
+      expect(registry.roleOf(key, 'candidate'), ThreadRole.root);
+      registry.rememberSource(key, 'review', 'subAgent');
+      registry.rememberSource(key, 'third', 'exec');
+      expect(registry.roleOf(key, 'candidate'), ThreadRole.unknown);
+      expect(registry.roleOf(key, 'review'), ThreadRole.child);
+      expect(registry.roleOf(key, 'third'), ThreadRole.root);
+      expect(threadRoleFromSource('unknown'), ThreadRole.unknown);
+      expect(threadRoleFromSource(''), ThreadRole.unknown);
+    },
+  );
+
   test('navigation payload parses and defaults unknown agent to Codex', () {
     final navigation = CompletedThreadNavigation.fromJson({
       'profileId': 'server-a',

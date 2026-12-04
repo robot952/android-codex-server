@@ -201,6 +201,13 @@ class AppController extends StateNotifier<AppUiState> {
       StreamController<TurnCompletion>.broadcast(sync: true);
   final TurnCompletionDeduplicator _turnCompletionDeduplicator =
       TurnCompletionDeduplicator();
+  // Coalesce completion echoes by lane, connection epoch and thread. Keep
+  // waiting events bounded, even if a server stops answering metadata reads.
+  final Map<
+    (AgentConnectionKey, String, int, int?),
+    Map<String, TurnCompletion>
+  >
+  _pendingCompletionChecks = {};
   final SubAgentThreadRegistry _subAgentThreadRegistry =
       SubAgentThreadRegistry();
   final LinkedHashMap<String, _SubAgentTurnState> _subAgentTurns =
@@ -1948,7 +1955,7 @@ class AppController extends StateNotifier<AppUiState> {
       } else if (page.nextCursor?.isNotEmpty != true) {
         _threadTotals[key] = (searchTerm.trim(), merged.length);
       }
-      _rememberSubAgentReferences(key, page.threads, const <TimelineEntry>[]);
+      _rememberListedThreadRoles(key, page.threads);
       state = state.copyWith(
         agentThreadLists: Map.unmodifiable(lists),
         threads: merged,
@@ -3671,7 +3678,7 @@ class AppController extends StateNotifier<AppUiState> {
       }
       if (!current()) return;
       if (thread == null) throw StateError('未找到此会话，可能已归档或删除');
-      _rememberSubAgentReferences(key, [thread], const []);
+      _subAgentThreadRegistry.rememberSource(key, thread.id, thread.source);
       openThread(thread);
     } catch (error) {
       if (mounted && state.selectedProfileId == profile.id) {
@@ -3719,14 +3726,36 @@ class AppController extends StateNotifier<AppUiState> {
     var thread = state.agentThreadLists[key]?.firstWhereOrNull(
       (candidate) => candidate.id == normalizedThreadId,
     );
+    final intent = _sessionNavigationGenerations[key] ?? 0;
+    bool current() =>
+        mounted &&
+        _isActiveKey(key) &&
+        (_sessionNavigationGenerations[key] ?? 0) == intent;
     if (thread == null) {
-      // A completion can race the initial thread-list request.  Reuse the
-      // existing bounded loader before falling back to a lightweight stub.
+      // A completion can race the initial thread-list request.
       await _loadAgentData(key, profile, includeModels: false);
-      if (!mounted || state.selectedProfileId != normalizedProfileId) return;
+      if (!current()) return;
       thread = state.agentThreadLists[key]?.firstWhereOrNull(
         (candidate) => candidate.id == normalizedThreadId,
       );
+    }
+    if (thread == null && agent == AgentKind.codex) {
+      // Even an old notification can refer to a child. Do not fabricate a
+      // writable appServer source when the target is outside the list.
+      try {
+        thread = await _agents.readThreadMetadata(key, normalizedThreadId);
+        if (!current()) return;
+        if (thread == null ||
+            threadRoleFromSource(thread.source) == ThreadRole.unknown) {
+          throw StateError('无法确认通知对应的会话，请从最近任务打开');
+        }
+        _subAgentThreadRegistry.rememberSource(key, thread.id, thread.source);
+      } catch (error) {
+        if (current()) {
+          state = state.copyWith(error: _message(error, '无法打开通知对应的会话'));
+        }
+        return;
+      }
     }
     thread ??= AgentThread(
       id: normalizedThreadId,
@@ -3767,9 +3796,13 @@ class AppController extends StateNotifier<AppUiState> {
       profileId: profileId,
       agent: current.activeAgent,
     );
-    if ((_subAgentNavigationStacks.size(_subAgentNavigationScope(key))) >=
-        maxSubAgentNavigationDepth) {
-      state = state.copyWith(error: '智能体嵌套层级过深，请先返回上一级');
+    if (_subAgentNavigationStacks
+            .peek(_subAgentNavigationScope(key))
+            ?.snapshot
+            .activeThread
+            ?.id ==
+        threadId.trim()) {
+      backFromSubAgentThread();
       return;
     }
     if (!_isHostAndAgentConnected(key)) {
@@ -3817,34 +3850,76 @@ class AppController extends StateNotifier<AppUiState> {
     required String threadId,
     required String agentName,
   }) async {
+    final intent = _sessionNavigationGenerations[key] ?? 0;
+    bool stillCurrent() =>
+        mounted &&
+        _isCurrentSessionNavigation(key, intent, parent.id) &&
+        _isHostAndAgentConnected(key);
     await _ensureInitialized();
-    if (!mounted || !_isActiveKey(key) || state.activeThread?.id != parent.id) {
+    if (!stillCurrent()) return;
+    final scope = _subAgentNavigationScope(key);
+    final cache = _threadCaches.putIfAbsent(key, ThreadSessionCache.new);
+    final childSnapshot = cache.get(threadId) ?? cache.getStale(threadId);
+    var target =
+        state.agentThreadLists[key]?.firstWhereOrNull(
+          (thread) => thread.id == threadId,
+        ) ??
+        childSnapshot?.thread;
+    if (_subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.unknown ||
+        (_subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.root &&
+            target == null)) {
+      try {
+        target = await _agents.readThreadMetadata(key, threadId);
+      } catch (_) {
+        if (!stillCurrent()) return;
+        rethrow;
+      }
+      if (!stillCurrent() ||
+          state.loading ||
+          state.submitting ||
+          (!state.isThreadReadOnly && state.approvalQueue.isNotEmpty)) {
+        return;
+      }
+      if (target != null) {
+        _subAgentThreadRegistry.rememberSource(key, threadId, target.source);
+      }
+    }
+    if (_subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.root &&
+        target != null) {
+      openThread(target);
       return;
     }
-    final scope = _subAgentNavigationScope(key);
+    if (!_subAgentThreadRegistry.contains(key, threadId)) {
+      throw StateError('无法确认此会话的来源，请从最近任务打开');
+    }
     if (_subAgentNavigationStacks.size(scope) >= maxSubAgentNavigationDepth) {
       state = state.copyWith(error: '智能体嵌套层级过深，请先返回上一级');
       return;
     }
     _flushPendingDraft();
     final parentSnapshot = _SessionSnapshot.capture(state);
-    _subAgentThreadRegistry.remember(key, threadId);
     final childKey = threadPreferenceKey(key.profileId, key.agent, threadId);
-    _rememberSubAgentParent(key, threadId, parent.id);
-    final parentKey = threadPreferenceKey(key.profileId, key.agent, parent.id);
-    final inherited = <String>{
-      ...?_inheritedSubAgentTurns[parentKey],
-      ...?_inheritedSubAgentTurns.remove(childKey),
-      for (final entry in parentSnapshot.timeline)
-        if (entry.turnId.isNotEmpty) entry.turnId,
-    };
-    _inheritedSubAgentTurns[childKey] = inherited.length <= 2048
-        ? inherited
-        : inherited.skip(inherited.length - 2048).toSet();
-    while (_inheritedSubAgentTurns.length > 128) {
-      _inheritedSubAgentTurns.remove(_inheritedSubAgentTurns.keys.first);
+    // The navigation stack records where the user tapped, not lineage. A
+    // collaborator can message its parent or a peer; neither inherits its turns.
+    if (_subAgentParents[childKey] == parent.id) {
+      final parentKey = threadPreferenceKey(
+        key.profileId,
+        key.agent,
+        parent.id,
+      );
+      final inherited = <String>{
+        ...?_inheritedSubAgentTurns[parentKey],
+        ...?_inheritedSubAgentTurns.remove(childKey),
+        for (final entry in parentSnapshot.timeline)
+          if (entry.turnId.isNotEmpty) entry.turnId,
+      };
+      _inheritedSubAgentTurns[childKey] = inherited.length <= 2048
+          ? inherited
+          : inherited.skip(inherited.length - 2048).toSet();
+      while (_inheritedSubAgentTurns.length > 128) {
+        _inheritedSubAgentTurns.remove(_inheritedSubAgentTurns.keys.first);
+      }
     }
-    final cache = _threadCaches.putIfAbsent(key, ThreadSessionCache.new);
     cache.put(
       parent,
       parentSnapshot.timeline,
@@ -3857,9 +3932,8 @@ class AppController extends StateNotifier<AppUiState> {
     );
     _subAgentNavigationStacks.push(scope, frame);
 
-    final childSnapshot = cache.get(threadId) ?? cache.getStale(threadId);
     final child =
-        childSnapshot?.thread ??
+        target ??
         AgentThread(
           id: threadId,
           title: agentName.isEmpty ? '智能体' : agentName,
@@ -5698,14 +5772,13 @@ class AppController extends StateNotifier<AppUiState> {
     if (targetScreen != AppScreen.work || !snapshot.thread.isExternallyOwned) {
       _stopExternallyOwnedRefresh();
     }
-    if (targetScreen == AppScreen.agentWork) {
-      _subAgentThreadRegistry.remember(key, snapshot.thread.id);
-    }
-    final isSubAgentThread =
-        isSubAgentThreadSource(snapshot.thread.source) ||
-        _subAgentThreadRegistry.contains(key, snapshot.thread.id);
+    final isSubAgentThread = _threadIsSubAgent(key, snapshot.thread);
     if (isSubAgentThread) {
       targetScreen = AppScreen.agentWork;
+    } else if (_subAgentThreadRegistry.roleOf(key, snapshot.thread.id) ==
+        ThreadRole.root) {
+      targetScreen = AppScreen.work;
+      activeAgentName = null;
     }
     final resolvedAgentName =
         isSubAgentThread &&
@@ -5719,7 +5792,7 @@ class AppController extends StateNotifier<AppUiState> {
           ? _markLegacyCompactionNotices(snapshot.timeline)
           : snapshot.timeline,
     );
-    _rememberSubAgentReferences(key, <AgentThread>[snapshot.thread], timeline);
+    _rememberSpawnedAgents(key, snapshot.thread.id, timeline);
     final active = _isActiveKey(key);
     final preference = active && snapshot.thread.id.isNotEmpty
         ? _stored.threadModelPreferences[threadPreferenceKey(
@@ -5937,6 +6010,7 @@ class AppController extends StateNotifier<AppUiState> {
       (candidate) => candidate.id == profileId,
     );
     if (profile == null) return false;
+    if (_threadIsSubAgent(key, thread)) targetScreen = AppScreen.agentWork;
     final effectiveRequestKey =
         requestKey ?? threadPreferenceKey(profileId, key.agent, thread.id);
     final cache = _threadCaches.putIfAbsent(key, ThreadSessionCache.new);
@@ -6133,6 +6207,9 @@ class AppController extends StateNotifier<AppUiState> {
       final session = await _resumeExpectedThread(
         key,
         thread.id,
+        readOnly:
+            targetScreen == AppScreen.agentWork ||
+            _threadIsSubAgent(key, thread),
         cachedSession: reusable == null
             ? null
             : AgentSession(
@@ -6145,6 +6222,14 @@ class AppController extends StateNotifier<AppUiState> {
                     ? state.turnTiming?.startedAtMillis
                     : null,
               ),
+      );
+      if (!_isCurrentSessionNavigation(key, navigationGeneration, thread.id)) {
+        return;
+      }
+      _subAgentThreadRegistry.rememberSource(
+        key,
+        thread.id,
+        session.thread.source,
       );
       localTiming = _startTiming(
         'thread_reconcile',
@@ -6363,9 +6448,9 @@ class AppController extends StateNotifier<AppUiState> {
   Future<AgentSession> _resumeExpectedThread(
     AgentConnectionKey key,
     String threadId, {
+    required bool readOnly,
     AgentSession? cachedSession,
   }) async {
-    final readOnly = _subAgentThreadRegistry.contains(key, threadId);
     final first =
         await _startTiming(
           readOnly
@@ -6616,13 +6701,19 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  bool _threadIsSubAgent(AgentConnectionKey key, AgentThread thread) =>
+      switch (_subAgentThreadRegistry.roleOf(key, thread.id)) {
+        ThreadRole.child => true,
+        ThreadRole.root => false,
+        ThreadRole.unknown => isSubAgentThreadSource(thread.source),
+      };
+
   List<TimelineEntry> _isolateSubAgentTimeline(
     AgentConnectionKey key,
     AgentThread thread,
     List<TimelineEntry> timeline,
   ) {
-    if (!isSubAgentThreadSource(thread.source) &&
-        !_subAgentThreadRegistry.contains(key, thread.id)) {
+    if (!_threadIsSubAgent(key, thread)) {
       return timeline;
     }
     final inherited =
@@ -6674,10 +6765,24 @@ class AppController extends StateNotifier<AppUiState> {
   void _rememberSubAgentParent(
     AgentConnectionKey key,
     String childId,
-    String parentId,
-  ) {
-    if (childId.isEmpty || parentId.isEmpty || childId == parentId) return;
+    String parentId, {
+    bool fromSpawn = false,
+  }) {
+    if (childId.isEmpty ||
+        parentId.isEmpty ||
+        childId == parentId ||
+        childId.length > 512 ||
+        parentId.length > 512 ||
+        _subAgentThreadRegistry.roleOf(key, childId) == ThreadRole.root) {
+      return;
+    }
     final storageKey = threadPreferenceKey(key.profileId, key.agent, childId);
+    // Only the child's own metadata can correct its previously inferred
+    // parent. A retained spawn row must not overwrite that metadata.
+    if (fromSpawn && _subAgentParents.containsKey(storageKey)) {
+      _subAgentThreadRegistry.remember(key, childId);
+      return;
+    }
     _subAgentParents.remove(storageKey);
     _subAgentParents[storageKey] = parentId;
     while (_subAgentParents.length > 128) {
@@ -7036,11 +7141,7 @@ class AppController extends StateNotifier<AppUiState> {
               _refreshThreadTotal(key, search, loadRevision, generation),
             );
           }
-          _rememberSubAgentReferences(
-            key,
-            threadPage.threads,
-            const <TimelineEntry>[],
-          );
+          _rememberListedThreadRoles(key, threadPage.threads);
           final isDefaultThreadList =
               !_isActiveKey(key) || state.threadSearch.isEmpty;
           if (isDefaultThreadList) {
@@ -8159,22 +8260,41 @@ class AppController extends StateNotifier<AppUiState> {
         final before = state;
         final routedMessage = _withResolvedNotificationThreadId(message);
         final threadMetadata = _notificationMap(routedMessage.params['thread']);
-        final source = _notificationMap(threadMetadata?['source']);
-        final subAgent = _notificationMap(
-          source?['subAgent'] ?? source?['sub_agent'],
-        );
-        final spawn = _notificationMap(subAgent?['thread_spawn']);
-        _rememberSubAgentParent(
-          envelope.key,
-          _notificationString(threadMetadata, const ['id']),
-          _notificationString(threadMetadata, const [
-            'parentThreadId',
-            'parent_thread_id',
-          ]).ifEmpty(
-            () => _notificationString(spawn, const ['parent_thread_id']),
-          ),
-        );
         final eventThreadId = _notificationThreadId(routedMessage);
+        if (threadMetadata != null &&
+            eventThreadId.isNotEmpty &&
+            _notificationString(threadMetadata, const [
+                  'id',
+                  'threadId',
+                  'thread_id',
+                ]) ==
+                eventThreadId) {
+          _subAgentThreadRegistry.rememberSource(
+            envelope.key,
+            eventThreadId,
+            CodexPayloadParser.threadSource(threadMetadata),
+          );
+          final source = _notificationMap(threadMetadata['source']);
+          final subAgent = _notificationMap(
+            source?['subAgent'] ?? source?['sub_agent'],
+          );
+          final spawn = _notificationMap(
+            subAgent?['thread_spawn'] ?? subAgent?['threadSpawn'],
+          );
+          _rememberSubAgentParent(
+            envelope.key,
+            eventThreadId,
+            _notificationString(threadMetadata, const [
+              'parentThreadId',
+              'parent_thread_id',
+            ]).ifEmpty(
+              () => _notificationString(spawn, const [
+                'parent_thread_id',
+                'parentThreadId',
+              ]),
+            ),
+          );
+        }
         if (const {
               'thread/archived',
               'thread/deleted',
@@ -8209,13 +8329,21 @@ class AppController extends StateNotifier<AppUiState> {
             return;
           }
         }
-        _rememberSubAgentReferences(
-          envelope.key,
-          before.agentThreadLists[envelope.key] ?? const <AgentThread>[],
-          before.activeThread != null && _isActiveKey(envelope.key)
-              ? before.timeline
-              : const <TimelineEntry>[],
-        );
+        if (routedMessage.method == 'item/started' ||
+            routedMessage.method == 'item/completed') {
+          final item = _notificationMap(routedMessage.params['item']);
+          if (item != null &&
+              ((item['type'] == 'subAgentActivity' &&
+                      item['kind'] == 'started') ||
+                  (item['type'] == 'collabAgentToolCall' &&
+                      item['tool'] == 'spawnAgent'))) {
+            _rememberSpawnedAgents(
+              envelope.key,
+              eventThreadId,
+              CodexPayloadParser.parseItems(item, turnId: ''),
+            );
+          }
+        }
         if (publishCompletion) {
           _observeRequestUsage(envelope.key, routedMessage, eventThreadId);
         }
@@ -8359,11 +8487,31 @@ class AppController extends StateNotifier<AppUiState> {
         ? activeCandidate
         : null;
     final thread = listedThread ?? activeThread;
-    final source = thread?.source.isNotEmpty == true
-        ? thread!.source
-        : _notificationString(threadObject, const ['source']);
-    if (isSubAgentThreadSource(source) ||
-        _subAgentThreadRegistry.contains(key, threadId)) {
+    final matchingWireThread =
+        _notificationString(threadObject, const [
+              'id',
+              'threadId',
+              'thread_id',
+            ]) ==
+            threadId
+        ? threadObject
+        : null;
+    // Matching inline metadata was registered before lifecycle routing.
+    if (key.agent == AgentKind.codex &&
+        _subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.unknown) {
+      _subAgentThreadRegistry.rememberSource(
+        key,
+        threadId,
+        thread?.source ?? '',
+      );
+    }
+    if (_subAgentThreadRegistry.contains(key, threadId) ||
+        (key.agent != AgentKind.codex &&
+            isSubAgentThreadSource(
+              (thread?.source ?? '').ifEmpty(
+                () => _notificationString(threadObject, const ['source']),
+              ),
+            ))) {
       return;
     }
 
@@ -8375,7 +8523,7 @@ class AppController extends StateNotifier<AppUiState> {
     final turnId = _notificationString(turn, const ['id', 'turnId', 'turn_id'])
         .ifEmpty(() => _notificationString(params, const ['turnId', 'turn_id']))
         .ifEmpty(() => listedTurnId)
-        .ifEmpty(() => _isActiveKey(key) ? before.activeTurnId ?? '' : '');
+        .ifEmpty(() => activeThread != null ? before.activeTurnId ?? '' : '');
     final completion = TurnCompletion(
       profileId: key.profileId,
       agent: key.agent,
@@ -8384,28 +8532,114 @@ class AppController extends StateNotifier<AppUiState> {
       turnId: turnId,
       threadTitle:
           thread?.title ??
-          _notificationString(threadObject, const ['title', 'name']),
+          _notificationString(matchingWireThread, const ['title', 'name']),
       threadPreview: thread?.preview ?? '',
     );
-    if (_turnCompletionDeduplicator.shouldPublish(completion) &&
-        !_turnCompletionController.isClosed) {
+    if (key.agent == AgentKind.codex &&
+        _subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.unknown) {
+      _verifyCompletionThread(key, completion);
+      return;
+    }
+    _emitTurnCompletion(completion);
+  }
+
+  void _verifyCompletionThread(AgentConnectionKey key, TurnCompletion event) {
+    if (_agents.states[key]?.phase != ConnectionPhase.connected ||
+        event.threadId.length > 512 ||
+        event.turnId.length > 512) {
+      return;
+    }
+    final check = (
+      key,
+      event.threadId,
+      _agents.generation(key),
+      _agents.remoteGeneration(key),
+    );
+    final pending = _pendingCompletionChecks[check];
+    if (pending != null) {
+      if (pending.length < 16) pending.putIfAbsent(event.turnId, () => event);
+      return;
+    }
+    if (_pendingCompletionChecks.length >= 32) return;
+    _pendingCompletionChecks[check] = {event.turnId: event};
+    unawaited(_resolveCompletionThread(check));
+  }
+
+  Future<void> _resolveCompletionThread(
+    (AgentConnectionKey, String, int, int?) check,
+  ) async {
+    final (key, threadId, generation, remoteGeneration) = check;
+    try {
+      final metadata = await _agents.readThreadMetadata(key, threadId);
+      if (!mounted ||
+          metadata == null ||
+          metadata.id != threadId ||
+          _agents.states[key]?.phase != ConnectionPhase.connected ||
+          !_agents.isCurrentGeneration(key, generation) ||
+          _agents.remoteGeneration(key) != remoteGeneration) {
+        return;
+      }
+      final metadataRole = threadRoleFromSource(metadata.source);
+      if (_subAgentThreadRegistry.roleOf(key, threadId) == ThreadRole.unknown) {
+        _subAgentThreadRegistry.rememberSource(key, threadId, metadata.source);
+      }
+      if (metadataRole == ThreadRole.child ||
+          _subAgentThreadRegistry.roleOf(key, threadId) != ThreadRole.root) {
+        return;
+      }
+      for (final event in _pendingCompletionChecks[check]!.values) {
+        _emitTurnCompletion(
+          TurnCompletion(
+            profileId: event.profileId,
+            agent: event.agent,
+            profileName: event.profileName,
+            threadId: threadId,
+            turnId: event.turnId,
+            threadTitle: event.threadTitle.ifEmpty(() => metadata.title),
+            threadPreview: event.threadPreview.ifEmpty(() => metadata.preview),
+          ),
+        );
+      }
+    } catch (_) {
+      // A notification is best effort. Never claim the writer or read the
+      // conversation history just to decide whether to notify.
+    } finally {
+      _pendingCompletionChecks.remove(check);
+    }
+  }
+
+  void _emitTurnCompletion(TurnCompletion completion) {
+    if (!_turnCompletionController.isClosed &&
+        _turnCompletionDeduplicator.shouldPublish(completion)) {
       _turnCompletionController.add(completion);
     }
   }
 
-  void _rememberSubAgentReferences(
+  void _rememberListedThreadRoles(
     AgentConnectionKey key,
     List<AgentThread> threads,
-    List<TimelineEntry> timeline,
   ) {
     for (final thread in threads) {
-      if (isSubAgentThreadSource(thread.source)) {
-        _subAgentThreadRegistry.remember(key, thread.id);
-      }
+      _subAgentThreadRegistry.rememberSource(key, thread.id, thread.source);
     }
+  }
+
+  void _rememberSpawnedAgents(
+    AgentConnectionKey key,
+    String ownerId,
+    List<TimelineEntry> timeline,
+  ) {
     for (final entry in timeline) {
-      if (entry.subAgentThreadId.isNotEmpty) {
-        _subAgentThreadRegistry.remember(key, entry.subAgentThreadId);
+      if (entry.kind == TimelineKind.subAgent &&
+          entry.subAgentThreadId != ownerId &&
+          (entry.subAgentActivity == 'spawnAgent' ||
+              entry.subAgentActivity == 'started')) {
+        _rememberSubAgentParent(
+          key,
+          entry.subAgentThreadId,
+          ownerId,
+          fromSpawn: true,
+        );
       }
     }
   }
@@ -8486,13 +8720,6 @@ class AppController extends StateNotifier<AppUiState> {
         threadPreferenceKey(key.profileId, key.agent, threadId),
       );
     }
-    _rememberSubAgentReferences(
-      key,
-      reduced.threads,
-      reducedThread == null
-          ? reduced.timeline
-          : _isolateSubAgentTimeline(key, reducedThread, reduced.timeline),
-    );
   }
 
   bool _applyChildSubAgentLifecycle(

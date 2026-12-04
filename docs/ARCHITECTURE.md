@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.220+352，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.221+353，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -1133,7 +1133,10 @@ Agent 自己断线时才重建其专用 SSH 并恢复 lane。Codex Unix listener
 
 `TurnCompletionNotifier` 监听非当前 lane 的回合终态，在 App 不处于前台时发送本地通知。通知 payload 携带
 `profileId + AgentKind + threadId`，由稳定哈希生成 id；`TurnCompletionDeduplicator` 按
-`profileId + AgentKind + threadId + turnId` 有界去重，子 Agent thread 会被 registry 过滤。点击通知时通过
+`profileId + AgentKind + threadId + turnId` 有界去重。Codex 按会话来源和实际创建子 Agent 的事件判断身份，
+收件人、等待对象、当前页面和导航返回栈都不是父子关系的证据。只有确认是主会话才发送完成提醒；
+未知身份最多发起一次同一连接代次内的并发元数据查询，不读取聊天记录，不接管会话，无法确认时不提醒。
+从协作卡片打开未知收件人时同样先只读查询，主会话按普通聊天打开，子 Agent 保持只读。点击通知时通过
 `getNotificationAppLaunchDetails` 或 response callback 恢复目标并打开对应会话，随后取消该通知；通知权限、
 插件初始化或厂商限制失败时只降级提醒，不影响 SSH/Agent lane。
 

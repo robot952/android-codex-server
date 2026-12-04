@@ -2457,6 +2457,88 @@ void main() {
   });
 
   test(
+    'unlisted Codex completions check metadata only and only notify roots',
+    () async {
+      final agent = _RoleLookupAgent(threads: const [_threadA]);
+      final harness = await _createHarness(agent);
+      final completions = <TurnCompletion>[];
+      final subscription = harness.controller.turnCompletions.listen(
+        completions.add,
+      );
+      addTearDown(subscription.cancel);
+
+      for (final threadId in ['child', 'main']) {
+        agent.emit(
+          _notification('turn/completed', threadId: threadId, turnId: 't'),
+        );
+        agent.emit(
+          _notification('turn/completed', threadId: threadId, turnId: 't'),
+        );
+      }
+      await _waitUntil(() => agent.lookups.length == 2);
+      expect(completions, isEmpty);
+      expect(agent.metadataCalls, ['child', 'main']);
+      agent.lookups['child']!.complete(
+        const AgentThread(id: 'child', source: 'subAgent'),
+      );
+      agent.lookups['main']!.complete(
+        const AgentThread(id: 'main', title: 'Root title', source: 'vscode'),
+      );
+      await _drainAsyncWork();
+
+      expect(completions.map((item) => item.threadId), ['main']);
+      expect(completions.single.threadTitle, 'Root title');
+      agent.emit(
+        _notification('turn/completed', threadId: 'child', turnId: 'next'),
+      );
+      agent.emit(
+        _notification('turn/completed', threadId: 'main', turnId: 'next'),
+      );
+      await _drainAsyncWork();
+      expect(agent.metadataCalls, ['child', 'main']);
+      expect(completions.map((item) => item.turnId), ['t', 'next']);
+      expect(agent.resumeCalls, isEmpty);
+      expect(agent.readCalls, isEmpty);
+      expect(agent.olderCalls, isEmpty);
+      expect(harness.controller.state.activeThread, isNull);
+    },
+  );
+
+  test(
+    'unresolved, mismatched and stale-generation Codex lookups are silent',
+    () async {
+      final agent = _RoleLookupAgent(threads: const [_threadA]);
+      final harness = await _createHarness(agent);
+      final completions = <TurnCompletion>[];
+      final subscription = harness.controller.turnCompletions.listen(
+        completions.add,
+      );
+      addTearDown(subscription.cancel);
+
+      for (final id in ['unresolved', 'failed', 'mismatch', 'old']) {
+        agent.emit(_notification('turn/completed', threadId: id, turnId: 't'));
+      }
+      await _waitUntil(() => agent.lookups.length == 4);
+      agent.lookups['unresolved']!.complete(
+        const AgentThread(id: 'unresolved', source: 'unknown'),
+      );
+      agent.lookups['failed']!.completeError(StateError('unavailable'));
+      agent.lookups['mismatch']!.complete(
+        const AgentThread(id: 'another', source: 'vscode'),
+      );
+      await _drainAsyncWork();
+      agent.remoteGeneration++;
+      agent.lookups['old']!.complete(
+        const AgentThread(id: 'old', source: 'vscode'),
+      );
+      await _drainAsyncWork();
+      expect(completions, isEmpty);
+      expect(agent.resumeCalls, isEmpty);
+      expect(agent.readCalls, isEmpty);
+    },
+  );
+
+  test(
     'notifications received on the thread list update the cached transcript',
     () async {
       final agent = _ResumeAgent(threads: const [_threadA, _threadB]);
@@ -2895,6 +2977,19 @@ class _Host implements RemoteServerClient {
   void close() {
     connected = false;
     if (!_closed.isCompleted) _closed.complete();
+  }
+}
+
+class _RoleLookupAgent extends _ResumeAgent
+    implements RemoteAgentThreadMetadataClient {
+  _RoleLookupAgent({required super.threads});
+
+  final metadataCalls = <String>[];
+  final lookups = <String, Completer<AgentThread>>{};
+  @override
+  Future<AgentThread> readThreadMetadata(String threadId) {
+    metadataCalls.add(threadId);
+    return (lookups[threadId] ??= Completer<AgentThread>()).future;
   }
 }
 

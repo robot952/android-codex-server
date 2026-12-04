@@ -684,7 +684,8 @@ class _StaleTimelineAgent extends _FailingTurnAgent {
       const AgentSession(thread: settledThread, timeline: staleTimeline);
 }
 
-class _SubAgentNavigationAgent extends _FailingTurnAgent {
+class _SubAgentNavigationAgent extends _FailingTurnAgent
+    implements RemoteAgentThreadMetadataClient {
   _SubAgentNavigationAgent({this.agentKind = AgentKind.codex});
 
   static const rootThread = AgentThread(
@@ -714,12 +715,26 @@ class _SubAgentNavigationAgent extends _FailingTurnAgent {
       text: 'Root response',
       turnId: 'root-turn',
     ),
+    TimelineEntry(
+      id: 'spawn-child',
+      kind: TimelineKind.subAgent,
+      subAgentActivity: 'spawnAgent',
+      subAgentThreadId: 'child-thread',
+      turnId: 'root-turn',
+    ),
   ];
   static const childTimeline = <TimelineEntry>[
     TimelineEntry(
       id: 'child-message',
       kind: TimelineKind.agentMessage,
       text: 'Child response',
+      turnId: 'child-turn',
+    ),
+    TimelineEntry(
+      id: 'spawn-grandchild',
+      kind: TimelineKind.subAgent,
+      subAgentActivity: 'spawnAgent',
+      subAgentThreadId: 'grandchild-thread',
       turnId: 'child-turn',
     ),
   ];
@@ -792,6 +807,11 @@ class _SubAgentNavigationAgent extends _FailingTurnAgent {
   @override
   Future<AgentThreadPage> listThreads({String? searchTerm}) async =>
       const AgentThreadPage(threads: <AgentThread>[rootThread]);
+
+  @override
+  Future<AgentThread> readThreadMetadata(String threadId) async =>
+      sessions[threadId]?.thread ??
+      (throw StateError('Unknown thread: $threadId'));
 
   @override
   Future<AgentSession> resumeThread(
@@ -902,6 +922,7 @@ class _SubAgentEventAgent extends _SubAgentNavigationAgent {
             kind: TimelineKind.subAgent,
             status: 'running',
             turnId: _parentTurnId,
+            subAgentActivity: 'spawnAgent',
             subAgentThreadId: _childThreadA,
           ),
           TimelineEntry(
@@ -909,6 +930,7 @@ class _SubAgentEventAgent extends _SubAgentNavigationAgent {
             kind: TimelineKind.subAgent,
             status: 'running',
             turnId: _parentTurnId,
+            subAgentActivity: 'spawnAgent',
             subAgentThreadId: _childThreadB,
           ),
         ],
@@ -6139,7 +6161,8 @@ void main() {
     final rows = harness.controller.state.timeline
         .where((e) => e.kind == TimelineKind.subAgent)
         .toList();
-    expect(rows.map((e) => e.status), ['interrupted', 'running']);
+    expect(rows.first.id, 'spawn-child');
+    expect(rows.map((e) => e.status), ['', 'interrupted', 'running']);
     agent.emitChildTurn('child-old', completedStatus: 'completed');
     agent.emitChildTurn('child-old');
     agent.emitNotification('thread/status/changed', {

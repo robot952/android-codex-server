@@ -1075,7 +1075,9 @@ abstract final class CodexPayloadParser {
     final subAgent = _asObjectMap(
       sourceObject?['subAgent'] ?? sourceObject?['sub_agent'],
     );
-    final spawn = _asObjectMap(subAgent?['thread_spawn']);
+    final spawn = _asObjectMap(
+      subAgent?['thread_spawn'] ?? subAgent?['threadSpawn'],
+    );
     final agentPath = _firstString(spawn ?? const {}, const [
       'agent_path',
       'agentPath',
@@ -1096,7 +1098,7 @@ abstract final class CodexPayloadParser {
     final activeTurnId = explicitActiveTurn.isNotEmpty
         ? explicitActiveTurn
         : _activeTurnId(value['turns']);
-    final source = _sourceLabel(value['source']);
+    final source = threadSource(value);
     final modelProvider = _firstString(value, const <String>[
       'modelProvider',
       'model_provider',
@@ -1104,21 +1106,14 @@ abstract final class CodexPayloadParser {
     final status = _wireType(value['status']);
     return AgentThread(
       id: id,
-      title: _isSubAgentThread(value) && agentName.isNotEmpty
+      title: source == 'subAgent' && agentName.isNotEmpty
           ? agentName
           : name.isNotEmpty
           ? name
           : _threadFallbackTitle(preview: preview, cwd: cwd),
       preview: preview,
       cwd: cwd,
-      source: _isSubAgentThread(value)
-          ? 'subAgent'
-          : source.isNotEmpty
-          ? source
-          : _firstString(value, const <String>[
-              'threadSource',
-              'thread_source',
-            ]),
+      source: source,
       modelProvider: modelProvider,
       status: status.isNotEmpty ? status : 'idle',
       createdAt: _firstInt(value, const <String>['createdAt', 'created_at']),
@@ -1129,6 +1124,19 @@ abstract final class CodexPayloadParser {
       ]),
       activeTurnId: activeTurnId.isEmpty ? null : activeTurnId,
     );
+  }
+
+  /// Normalizes only this thread's identity metadata. No history traversal,
+  /// and a forkedFromId is provenance, not an agent parent.
+  static String threadSource(Map<String, Object?> thread) {
+    if (_isSubAgentThread(thread)) return 'subAgent';
+    final source = _sourceLabel(thread['source']);
+    return source.isNotEmpty
+        ? source
+        : _firstString(thread, const [
+            'threadSource',
+            'thread_source',
+          ], marker: '');
   }
 
   static List<AgentModel> parseModels(Object? result) =>
@@ -1458,7 +1466,9 @@ abstract final class CodexPayloadParser {
     var droppedRows = false;
     final source = _asObjectMap(thread['source']);
     final subAgent = _asObjectMap(source?['subAgent'] ?? source?['sub_agent']);
-    final spawn = _asObjectMap(subAgent?['thread_spawn']);
+    final spawn = _asObjectMap(
+      subAgent?['thread_spawn'] ?? subAgent?['threadSpawn'],
+    );
     final explicitParent = _firstString(thread, const [
       'parentThreadId',
       'parent_thread_id',
@@ -1467,6 +1477,7 @@ abstract final class CodexPayloadParser {
         ? explicitParent
         : _firstString(spawn ?? const {}, const [
             'parent_thread_id',
+            'parentThreadId',
           ], marker: '');
     final rawTurns = thread['turns'];
     if (rawTurns is! List) return (rows: const [], droppedRows: false);
@@ -1570,19 +1581,24 @@ abstract final class CodexPayloadParser {
     final states =
         _asObjectMap(item['agentsStates'] ?? item['agents_states']) ??
         const <String, Object?>{};
+    final tool = _firstString(item, const ['tool'], marker: '');
+    final toolStatus = _firstString(item, const ['status'], marker: '');
     final receivers = <String>{
       for (final value in _asList(
         item['receiverThreadIds'] ?? item['receiver_thread_ids'],
       ))
-        if (value is String && value.trim().isNotEmpty)
+        if (!(tool == 'spawnAgent' && toolStatus == 'failed') &&
+            value is String &&
+            value.trim().isNotEmpty)
           _bounded(value.trim(), codexMaxThreadFieldChars, ''),
-      for (final value in states.keys)
-        if (value.trim().isNotEmpty)
-          _bounded(value.trim(), codexMaxThreadFieldChars, ''),
+      // Only a spawn receiver is the newly created thread. A states map can
+      // mention other collaborators; it is not proof of their lineage.
+      if (tool != 'spawnAgent')
+        for (final value in states.keys)
+          if (value.trim().isNotEmpty)
+            _bounded(value.trim(), codexMaxThreadFieldChars, ''),
     };
     final id = _firstString(item, const ['id'], marker: '');
-    final tool = _firstString(item, const ['tool'], marker: '');
-    final toolStatus = _firstString(item, const ['status'], marker: '');
     if (receivers.isEmpty) {
       if (tool != 'spawnAgent') {
         return [_parseToolItem(item: item, id: id, turnId: turnId)];

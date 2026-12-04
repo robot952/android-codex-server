@@ -242,6 +242,7 @@ class SubAgentHarness {
   SubAgentHarness({SubAgentSession? session})
     : session = session ?? SubAgentSession() {
     this.session.addThread('parent', title: '协作测试');
+    this.session.threads['parent']!['source'] = 'vscode';
   }
 
   final SubAgentSession session;

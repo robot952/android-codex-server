@@ -602,6 +602,50 @@ void main() {
   });
 
   group('CodexPayloadParser', () {
+    test('sub-agent identity uses thread metadata, never fork provenance', () {
+      for (final source in [
+        {'subAgent': 'review'},
+        {'subAgent': 'compact'},
+        {'sub_agent': 'memory_consolidation'},
+      ]) {
+        expect(CodexPayloadParser.threadSource({'source': source}), 'subAgent');
+      }
+      expect(
+        CodexPayloadParser.threadSource({
+          'source': 'appServer',
+          'parentThreadId': 'parent',
+        }),
+        'subAgent',
+      );
+      expect(
+        CodexPayloadParser.threadSource({
+          'source': 'vscode',
+          'forkedFromId': 'old',
+        }),
+        'vscode',
+      );
+    });
+
+    test('only actual spawn receivers establish newly created agent IDs', () {
+      final item = {
+        'id': 'spawn',
+        'tool': 'spawnAgent',
+        'type': 'collabAgentToolCall',
+        'receiverThreadIds': ['new-child'],
+        'agentsStates': {
+          'unrelated': {'status': 'running'},
+        },
+      };
+      final entries = CodexPayloadParser.parseItems(item, turnId: 'turn');
+      expect(entries.single.subAgentThreadId, 'new-child');
+      final failed = CodexPayloadParser.parseItems({
+        ...item,
+        'status': 'failed',
+      }, turnId: 'turn');
+      expect(failed.single.subAgentThreadId, isEmpty);
+      expect(failed.single.status, 'errored');
+    });
+
     test('parses standard and compatible thread-list fields', () {
       final standardPage = CodexPayloadParser.parseThreadList(<String, Object?>{
         'data': <Object?>[
