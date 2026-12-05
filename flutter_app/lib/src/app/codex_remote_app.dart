@@ -28,6 +28,34 @@ final _agentProviderStoreProvider = Provider<AgentProviderStore>(
   (ref) => SecureAgentProviderStore(),
 );
 
+SnackBar buildCodexConfigNoticeSnackBar(BuildContext context, String message) {
+  return SnackBar(
+    content: const Text('Codex 忽略了未识别的配置项。'),
+    duration: const Duration(seconds: 3),
+    // An action makes a Material SnackBar persistent unless explicitly disabled.
+    persist: false,
+    action: SnackBarAction(
+      label: '详情',
+      onPressed: () {
+        if (!context.mounted) return;
+        showDialog<void>(
+          context: context,
+          builder: (dialogContext) => AlertDialog(
+            title: const Text('Codex 配置提示'),
+            content: SingleChildScrollView(child: SelectableText(message)),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogContext),
+                child: const Text('关闭'),
+              ),
+            ],
+          ),
+        );
+      },
+    ),
+  );
+}
+
 class CodexRemoteApp extends ConsumerWidget {
   const CodexRemoteApp({super.key});
 
@@ -213,32 +241,9 @@ class _AppRootState extends ConsumerState<_AppRoot>
     ) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: const Text('Codex 忽略了未识别的配置项。'),
-            action: SnackBarAction(
-              label: '详情',
-              onPressed: () {
-                if (!mounted) return;
-                showDialog<void>(
-                  context: context,
-                  builder: (dialogContext) => AlertDialog(
-                    title: const Text('Codex 配置提示'),
-                    content: SingleChildScrollView(
-                      child: SelectableText(message),
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(dialogContext),
-                        child: const Text('关闭'),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-          ),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(buildCodexConfigNoticeSnackBar(context, message));
       });
       WidgetsBinding.instance.ensureVisualUpdate();
     });

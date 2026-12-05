@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.222+354，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.223+355，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -1204,7 +1204,8 @@ MethodChannel 结果统一回主线程。安装前检查下载文件位于应用
 Android 设备上验证通知权限、文件选择器、键盘、厂商后台限制和长时运行行为。
 
 Codex 对未识别配置项的同一报告既可能在初始化时以 `configWarning` 发出，又可能在恢复对话时以
-`warning` 重发。App 按当前服务器和警告内容的 SHA-256 摘要只提示一次，详情可在提示条打开；
+`warning` 重发。App 按当前服务器和警告内容的 SHA-256 摘要只提示一次，底部提示条显示 3 秒后
+自动消失；期间点「详情」可查看完整报告，已打开的详情不会被超时关闭。
 切换对话、重连或重启不会重复提示，忽略的配置项变更可再次提示。旧缓存中的同类系统提示不再显示，
 引用警告的聊天正文、其他警告、错误和 Debug 原始日志不受影响。
 
