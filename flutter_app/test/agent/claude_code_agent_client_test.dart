@@ -150,17 +150,58 @@ __CODEX_REMOTE_CLAUDE_VERSION=2.1.150 (Claude Code)
       bridgeSource: 'source',
       claudeVersion: '2.1.150',
     ).installationProblem;
-    expect(problem(host), contains('未找到 Claude Code CLI'));
-    expect(problem('$host$cli'), contains('Node.js 18'));
-    expect(
-      problem('$host${cli.replaceAll('2.1.150', '2.0.9')}'),
-      contains('Node.js 18'),
-    );
+    expect(problem(host), isNotNull);
+    expect(problem('$host$cli'), isNotNull);
+    expect(problem('$host${cli.replaceAll('2.1.150', '2.0.9')}'), isNotNull);
     expect(
       problem('$host${cli}__CODEX_REMOTE_CLAUDE_NODE=/usr/bin/node\n'),
       isNull,
     );
   });
+
+  test(
+    'first install is eligible with existing Node or supported managed Node',
+    () {
+      const bare = '''
+__CODEX_REMOTE_OS=Linux
+__CODEX_REMOTE_ARCH=x86_64
+__CODEX_REMOTE_HOME=/home/dev
+__CODEX_REMOTE_LIBC=glibc
+__CODEX_REMOTE_HAS_SHELL=1
+__CODEX_REMOTE_HAS_TAR=1
+__CODEX_REMOTE_HAS_SHA256=1
+__CODEX_REMOTE_HAS_FLOCK=1
+__CODEX_REMOTE_HAS_SETSID_WAIT=1
+__CODEX_REMOTE_DOWNLOADER=curl
+__CODEX_REMOTE_CLAUDE_HAS_BASH=1
+''';
+      for (final node in ['', '__CODEX_REMOTE_CLAUDE_NODE=/usr/bin/node\n']) {
+        final inspection = ClaudeCodeBootstrap.inspect(
+          '$bare$node',
+          bridgeSource: 'bridge',
+        );
+        expect(inspection.installationProblem, isNull);
+        expect(inspection.compatibleCommand, isNull);
+        expect(inspection.detectedVersion, isNull);
+      }
+      for (final missing in [
+        bare.replaceFirst('DOWNLOADER=curl', 'DOWNLOADER=none'),
+        bare.replaceFirst('HAS_BASH=1', 'HAS_BASH=0'),
+        bare.replaceFirst('ARCH=x86_64', 'ARCH=i686'),
+        bare.replaceFirst('HAS_FLOCK=1', 'HAS_FLOCK=0'),
+        bare.replaceFirst('HAS_TAR=1', 'HAS_TAR=0'),
+      ]) {
+        expect(
+          ClaudeCodeBootstrap.inspect(
+            missing,
+            bridgeSource: 'bridge',
+          ).installationProblem,
+          isNotNull,
+          reason: missing,
+        );
+      }
+    },
+  );
 
   test(
     'a supported CLI at another pinned version requests setup, not failure',
@@ -293,6 +334,246 @@ __CODEX_REMOTE_CLAUDE_LAUNCHER_SHA256=${ClaudeCodeBootstrap.bridgeSha256(ClaudeC
             contains('Node.js is required'),
           ),
         ),
+      );
+    },
+    skip: _linuxInstallerSkip,
+  );
+
+  test(
+    'fresh install runs the requested native version and makes the bridge connectable',
+    () async {
+      final fixture = await _RuntimeFixture.create(withCli: false);
+      addTearDown(fixture.close);
+      final path = await fixture.firstInstallTools();
+      const source = 'console.log("fresh-install-ok");';
+      const version = '2.1.280';
+      const proxy = 'http://127.0.0.1:18880';
+      Future<AgentRuntimeInspection> probe() async {
+        final result = await fixture.script(
+          ClaudeCodeBootstrap.combinedProbeScript,
+          path: path,
+        );
+        expect(result.exitCode, 0, reason: '${result.stderr}');
+        return ClaudeCodeBootstrap.inspect(
+          result.stdout as String,
+          bridgeSource: source,
+          claudeVersion: version,
+        );
+      }
+
+      final before = await probe();
+      expect(before.compatibleCommand, isNull);
+      expect(before.installationProblem, isNull);
+      expect(
+        await File('${fixture.directory.path}/installer-ran').exists(),
+        isFalse,
+      );
+      final install = await fixture.scriptFromStdin(
+        ClaudeCodeBootstrap.installScript(
+          bridgeSource: source,
+          claudeVersion: version,
+          proxyUrl: proxy,
+        ),
+        path: path,
+      );
+      expect(install.exitCode, 0, reason: '${install.stderr}');
+      expect(
+        await File('${fixture.directory.path}/download-args').readAsString(),
+        contains('https://claude.ai/install.sh'),
+      );
+      expect(
+        await File('${fixture.directory.path}/download-proxy').readAsString(),
+        proxy,
+      );
+      expect(
+        await File('${fixture.directory.path}/installer-ran').readAsString(),
+        version,
+      );
+      final after = await probe();
+      expect(after.compatibleCommand, isNotNull);
+      expect(after.detectedVersion, startsWith(version));
+      final launch = await fixture.script(
+        'exec ~/.local/bin/codex-remote-claude-bridge',
+        path: path,
+      );
+      expect(launch.exitCode, 0, reason: '${launch.stderr}');
+      expect(launch.stdout, 'fresh-install-ok\n');
+      expect(
+        await File(
+          '${fixture.directory.path}/.claude/settings.json',
+        ).readAsString(),
+        '{"user":"retained"}',
+      );
+    },
+    skip: _linuxInstallerSkip,
+  );
+
+  test(
+    'a partial native download is never executed and a subsequent retry succeeds',
+    () async {
+      final fixture = await _RuntimeFixture.create(withCli: false);
+      addTearDown(fixture.close);
+      final path = await fixture.firstInstallTools();
+      final fail = File('${fixture.directory.path}/fixture-download-failure');
+      await fail.create();
+      final script = ClaudeCodeBootstrap.installScript(
+        bridgeSource: 'console.log("retry-ok");',
+        claudeVersion: '2.1.280',
+      );
+      final result = await fixture.scriptFromStdin(script, path: path);
+      expect(result.exitCode, isNot(0));
+      expect(
+        await File('${fixture.directory.path}/installer-ran').exists(),
+        isFalse,
+      );
+      expect(
+        await File(
+          '${fixture.directory.path}/.local/bin/codex-remote-claude-bridge',
+        ).exists(),
+        isFalse,
+      );
+      await fail.delete();
+      final retry = await fixture.scriptFromStdin(script, path: path);
+      expect(retry.exitCode, 0, reason: '${retry.stderr}');
+    },
+    skip: _linuxInstallerSkip,
+  );
+
+  test(
+    'blank host prepares real pinned Node and installs Claude and the bridge offline',
+    () async {
+      // Optional integration using the official archive already in the CI
+      // mirror/local artifact cache. Never download a dependency for a test,
+      // bypass sha256sum, or change the hash embedded in the production script.
+      final archResult = await Process.run('uname', ['-m']);
+      final arch = switch ((archResult.stdout as String).trim()) {
+        'x86_64' => 'x64',
+        'aarch64' => 'arm64',
+        _ => null,
+      };
+      if (arch == null) {
+        markTestSkipped('No pinned archive for this host architecture');
+        return;
+      }
+      final archive = File(
+        Platform.environment['CLAUDE_TEST_NODE_ARCHIVE'] ??
+            '../.workflow-cache/hosted-downloads/node-v$pinnedNodeVersion-linux-$arch.tar.gz',
+      );
+      if (!await archive.exists()) {
+        markTestSkipped(
+          'Pinned offline Node archive unavailable; set CLAUDE_TEST_NODE_ARCHIVE to enable',
+        );
+        return;
+      }
+      final fixture = await _RuntimeFixture.create(withCli: false);
+      addTearDown(fixture.close);
+      final path = await fixture.firstInstallTools();
+      await Link('${fixture.directory.path}/.local/bin/node').delete();
+      await Link(
+        '${fixture.directory.path}/fixture-node.tgz',
+      ).create(archive.absolute.path);
+      const bridge = 'console.log(process.version);';
+      const version = '2.1.280';
+      final result = await fixture.scriptFromStdin(
+        ClaudeCodeBootstrap.installScript(
+          bridgeSource: bridge,
+          claudeVersion: version,
+        ),
+        path: path,
+        isolate: true,
+      );
+      expect(result.exitCode, 0, reason: '${result.stdout}\n${result.stderr}');
+      final probe = await fixture.script(
+        ClaudeCodeBootstrap.combinedProbeScript,
+        path: path,
+      );
+      final inspected = ClaudeCodeBootstrap.inspect(
+        probe.stdout as String,
+        bridgeSource: bridge,
+        claudeVersion: version,
+      );
+      expect(inspected.compatibleCommand, isNotNull);
+      expect(inspected.detectedVersion, startsWith(version));
+      final launched = await fixture.script(
+        'exec ~/.local/bin/codex-remote-claude-bridge',
+        path: path,
+      );
+      expect(launched.exitCode, 0, reason: '${launched.stderr}');
+      expect(launched.stdout, 'v$pinnedNodeVersion\n');
+      expect(
+        await File(
+          '${fixture.directory.path}/.local/bin/codex-remote',
+        ).exists(),
+        isFalse,
+      );
+    },
+    timeout: const Timeout(Duration(seconds: 40)),
+    skip: _linuxInstallerSkip,
+  );
+
+  test(
+    'no Node: corrupt shared-runtime download fails before any Claude install',
+    () async {
+      final fixture = await _RuntimeFixture.create(withCli: false);
+      addTearDown(fixture.close);
+      final path = await fixture.firstInstallTools();
+      await Link('${fixture.directory.path}/.local/bin/node').delete();
+      final script = ClaudeCodeBootstrap.installScript(
+        bridgeSource: 'console.log("invalid-runtime");',
+      );
+      // Use a private process group for the shared runtime watchdog just as a
+      // production SSH install does. The stub returns corrupt local bytes for
+      // the official Node archive; no outside download is allowed in this test.
+      final result = await fixture.scriptFromStdin(
+        script,
+        path: path,
+        isolate: true,
+      );
+      expect(result.exitCode, isNot(0));
+      expect(
+        await File('${fixture.directory.path}/download-args').readAsString(),
+        contains('https://nodejs.org/dist/'),
+      );
+      expect(
+        await File('${fixture.directory.path}/installer-ran').exists(),
+        isFalse,
+      );
+      expect(
+        await File(
+          '${fixture.directory.path}/.local/bin/codex-remote-claude-bridge',
+        ).exists(),
+        isFalse,
+      );
+    },
+    skip: _linuxInstallerSkip,
+  );
+
+  test(
+    'fresh installer returning the wrong CLI version does not replace bridge or login',
+    () async {
+      final fixture = await _RuntimeFixture.create(withCli: false);
+      addTearDown(fixture.close);
+      final path = await fixture.firstInstallTools();
+      final bridge = File(
+        '${fixture.directory.path}/.local/share/codex-remote/claude/bridge.cjs',
+      );
+      await bridge.parent.create(recursive: true);
+      await bridge.writeAsString('old bridge');
+      await File('${fixture.directory.path}/fixture-wrong-version').create();
+      final result = await fixture.scriptFromStdin(
+        ClaudeCodeBootstrap.installScript(
+          bridgeSource: 'console.log("should not replace");',
+          claudeVersion: '2.1.280',
+        ),
+        path: path,
+      );
+      expect(result.exitCode, isNot(0));
+      expect(await bridge.readAsString(), 'old bridge');
+      expect(
+        await File(
+          '${fixture.directory.path}/.claude/settings.json',
+        ).readAsString(),
+        '{"user":"retained"}',
       );
     },
     skip: _linuxInstallerSkip,
@@ -774,7 +1055,7 @@ class _RuntimeFixture {
   final Directory directory;
   final String nodeExecutable;
 
-  static Future<_RuntimeFixture> create() async {
+  static Future<_RuntimeFixture> create({bool withCli = true}) async {
     final nodeExecutable = await _requireNodeExecutable();
     final fixture = _RuntimeFixture(
       await Directory.systemTemp.createTemp('claude bootstrap '),
@@ -797,8 +1078,85 @@ class _RuntimeFixture {
     await File(
       '${fixture.directory.path}/.codex/codex-remote.env',
     ).writeAsString('export CODEX_ONLY_SENTINEL=wrong\n');
-    await fixture.writeCli('2.1.150');
+    if (withCli) await fixture.writeCli('2.1.150');
     return fixture;
+  }
+
+  // Hermetic SSH PATH: no host Claude, npm, downloader or profile lookup.
+  // The fake curl can write a runnable artifact and still exit unsuccessfully,
+  // just like a transfer interrupted after its first chunk.
+  Future<String> firstInstallTools() async {
+    final tools = Directory('${directory.path}/tools');
+    await tools.create();
+    for (final tool in [
+      'bash',
+      'sh',
+      'cat',
+      'cut',
+      'dirname',
+      'mkdir',
+      'flock',
+      'mktemp',
+      'sha256sum',
+      'chmod',
+      'mv',
+      'rm',
+      'rmdir',
+      'readlink',
+      'setsid',
+      'true',
+      'tar',
+      'uname',
+      'cp',
+      'ldd',
+      'getconf',
+      'awk',
+      'date',
+      'df',
+      'sleep',
+      'tr',
+      'wc',
+      'grep',
+      'gzip',
+      'env',
+    ]) {
+      await Link('${tools.path}/$tool').create('/usr/bin/$tool');
+    }
+    final installer = File('${directory.path}/native-installer.sh');
+    await installer.writeAsString(r'''set -eu
+printf '%s' "$1" > "$HOME/installer-ran"
+VERSION="$1"
+if [ -e "$HOME/fixture-wrong-version" ]; then VERSION='2.1.100'; fi
+printf '#!/bin/sh\necho "%s (Claude Code)"\n' "$VERSION" > "$HOME/.local/bin/claude"
+chmod 700 "$HOME/.local/bin/claude"
+''');
+    final curl = File('${tools.path}/curl');
+    await curl.writeAsString(r'''#!/bin/sh
+set -eu
+printf '%s\n' "$@" > "$HOME/download-args"
+printf '%s' "${HTTPS_PROXY:-}" > "$HOME/download-proxy"
+url= output=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o|--output) shift; output="$1";;
+    https://*) url="$1";;
+  esac
+  shift
+done
+case "$url" in
+  https://nodejs.org/dist/*)
+    if [ -f "$HOME/fixture-node.tgz" ]; then cp "$HOME/fixture-node.tgz" "$output";
+    else printf 'corrupt fixture' > "$output"; fi
+    exit 0 ;;
+  https://claude.ai/install.sh) ;;
+  *) exit 101 ;;
+esac
+if [ -n "$output" ]; then cp "$HOME/native-installer.sh" "$output"
+else cat "$HOME/native-installer.sh"; fi
+[ ! -e "$HOME/fixture-download-failure" ] || exit 18
+''');
+    await Process.run('chmod', ['700', curl.path]);
+    return '${directory.path}/.local/bin:${tools.path}';
   }
 
   Future<void> writeCli(
@@ -866,10 +1224,17 @@ printf '%s' "\$VERSION" > "\$HOME/.local/share/fixture-claude-version"
         includeParentEnvironment: false,
       );
 
-  Future<ProcessResult> scriptFromStdin(String source, {String? path}) async {
+  Future<ProcessResult> scriptFromStdin(
+    String source, {
+    String? path,
+    bool isolate = false,
+  }) async {
     final process = await Process.start(
-      '/bin/sh',
-      ['-s'],
+      isolate ? '/usr/bin/setsid' : '/bin/sh',
+      [
+        if (isolate) ...['--wait', '/bin/sh'],
+        '-s',
+      ],
       environment: {
         'HOME': directory.path,
         'PATH': path ?? '${directory.path}/.local/bin:/usr/bin:/bin',

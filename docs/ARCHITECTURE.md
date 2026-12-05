@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.223+355，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.224+356，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -91,7 +91,7 @@ Work 页面、审批、缓存和恢复状态机；各自的可见操作由 capab
 模拟器启动回归已经通过，但尚未在授权真实服务器验证 OpenCode 固定版本下载/安装/卸载、真实
 Provider/API、长时 turn/steer/interrupt、断线和后台行为，也未在真机完成应用内更新的下载、未知来源授权
 与覆盖安装。Codex 子 Agent 独立 thread 导航/父子返回栈已经接入 Flutter，但仍需真实设备长时回归。
-Codex/OpenCode 自动安装、Claude Code 现有 CLI 版本切换与连接组件安装，以及共享终端、文件管理、后台保护、完成通知和
+Codex/OpenCode 自动安装、Claude Code 首次安装、现有 CLI 版本切换与连接组件安装，以及共享终端、文件管理、后台保护、完成通知和
 Debug 日志已经有 Flutter/Android 实现，
 但仍需在目标设备上做权限、厂商后台限制和长时运行回归；不要因为代码、纯单元测试和启动 smoke 已通过，
 就把真实服务器或系统安装流程写成已完成。
@@ -269,7 +269,7 @@ AppUiState 是 Flutter 展示状态，字段分为：
 | 待发送队列与发送反馈 | queuedMessages、messageSending | 按 profile + Agent + thread 投影；空闲立即发送不显示队列行，上传/发送确认中按钮旋转禁用；支持多条待发、编辑和失败恢复，不写入历史或 Profile JSON |
 | 工作区 | workspacePickerVisible、workspaceLoading、workspaceCurrentPath、workspaceParentPath、workspaceDirectories、workspaceError | 已接入首次提示和手动目录浏览 |
 | 文件管理 | fileManagerProfileId、fileManagerLoading、fileManagerCurrentPath、fileManagerEntries、clipboard、operation、error | 控制器和 `FileManagerScreen` 已接入；按 profile/generation 校验 |
-| 安装/全局设置 | remoteSetup*、agentSetupStates、agentSettings*、apiModelOptions* | Codex/OpenCode 运行时与全局设置已接入；Claude Code 按版本探测、升级/降级现有 CLI、安装/卸载连接组件并读取/保存原生 URL、Key、默认模型和 effort |
+| 安装/全局设置 | remoteSetup*、agentSetupStates、agentSettings*、apiModelOptions* | Codex/OpenCode 运行时与全局设置已接入；Claude Code 按版本探测、确认首次安装或升级/降级、安装/卸载连接组件并读取/保存原生 URL、Key、默认模型和 effort |
 | Agent 版本目录 | codexVersions*、openCodeVersions*、claudeCodeVersions* | 三个独立目录、加载状态与错误；本地保留已选版本，不因目录失败中断连接 |
 
 应用自身更新不属于 `AppUiState`：`appUpdateProvider` 持有独立 `AppUpdateState`，记录已安装版本、检查中、
@@ -721,7 +721,10 @@ bridge 即使保留兼容 RPC，也不能绕过 capability 在 UI 暴露未承�
 不会读取 Codex 的 `codex-remote.env`、传入 Codex feature 设置或改写服务器认证。支持 Linux SSH，
 Android 本机 Linux 沿用其回环 SSH；Windows 原生 Host 暂不支持。
 
-服务器须已经安装 Claude Code 并具有 Node.js 18+，连接时 CLI 须精确匹配所选的稳定 2.1+ 版本
+Linux SSH 用户没有可见的 Claude CLI 时，进入 Claude Code 会弹出与其他 Agent 共用的安装确认框，
+确认前不下载、不改服务器；确认后为当前用户安装所选版本。连接组件需要 Node.js 18+；
+优先复用系统或 App 托管的 Node，缺少时在支持的主机上准备共享 Node，不额外安装 Codex CLI。
+连接时 Claude CLI 须精确匹配所选的稳定 2.1+ 版本
 （当前支持 2.x）。探测先采用 PATH 中的 `claude`，再查找 `~/.local/bin/claude`、用户 npm/nvm
 目录和 Claude 原生安装目录；Node 可复用
 Codex/OpenCode 的托管运行时。Profile 默认版本为 `2.1.293`，版本列表从 npm 稳定元数据读取。
@@ -994,7 +997,8 @@ Node 下载从 curl/wget 实际 GET 最终成功响应的 Content-Length 获取�
 不把磁盘占用当下载量，不把组件比例当下载百分比。
 最小化后会将总体进度保留在会话页对应 Agent 按钮中，点击后恢复原弹窗。
 
-Claude Code 版本配置同样保存在服务器 Profile，默认 `2.1.293`；版本列表来自 npm 的稳定 2.1+ 版本，
+Claude Code 版本配置同样保存在服务器 Profile，默认 `2.1.293`；首次安装使用该 Profile 的目标版本，
+不会默认为 latest，也不会替用户登录。版本列表来自 npm 的稳定 2.1+ 版本，
 设置页和会话列表设置均可刷新、升级或降级。检测到当前 CLI 属于 npm 全局包时，沿用该 npm 全局路径
 安装固定版本；其他安装调用现有 CLI 的原生安装器，必要时使用用户目录的原生安装回退。已是目标版本时跳过 CLI
 下载，仅补齐或更新 App 自有 bridge。安装以当前 SSH 用户权限操作现有 CLI 路径，不使用 sudo，保留 `~/.claude` 登录、设置和

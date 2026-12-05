@@ -73,6 +73,8 @@ class ClaudeCodeAgentClient extends CodexAgentClient
     onProgress(
       const RemoteInstallProgress(percent: 5, message: '检查 Claude Code CLI'),
     );
+    bool preparingNode = false;
+    bool preparedNode = false;
     await scriptHost.runStreamingShellScript(
       ClaudeCodeBootstrap.installScript(
         bridgeSource: source,
@@ -84,8 +86,38 @@ class ClaudeCodeAgentClient extends CodexAgentClient
       timeout: const Duration(minutes: 15),
       maxOutputBytes: 2 * 1024 * 1024,
       onStdoutLine: (line) {
+        if (line == ClaudeCodeBootstrap.nodeInstallStart) {
+          preparingNode = true;
+          return;
+        }
+        if (line == ClaudeCodeBootstrap.nodeInstallFinished) {
+          preparingNode = false;
+          preparedNode = true;
+          return;
+        }
         final progress = parseRemoteInstallProgressLine(line);
-        if (progress != null) onProgress(progress);
+        if (progress == null) return;
+        if (!preparingNode && !preparedNode) {
+          onProgress(progress);
+          return;
+        }
+        // The optional shared runtime has its own 0–100 progress scale.
+        final percent = preparingNode
+            ? 5 + progress.percent * 45 ~/ 100
+            : 50 + progress.percent ~/ 2;
+        onProgress(
+          RemoteInstallProgress(
+            percent: percent,
+            message: progress.message,
+            detail: progress.detail,
+            downloadPercent: progress.downloadPercent,
+            downloadedBytes: progress.downloadedBytes,
+            totalBytes: progress.totalBytes,
+            bytesPerSecond: progress.bytesPerSecond,
+            elapsedSeconds: progress.elapsedSeconds,
+            indeterminate: progress.indeterminate,
+          ),
+        );
       },
     );
     onProgress(

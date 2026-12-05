@@ -139,6 +139,43 @@ void main() {
     expect(installs, 0);
   });
 
+  testWidgets('first Claude install shows confirmation, not a version switch', (
+    tester,
+  ) async {
+    var installs = 0;
+    var cancels = 0;
+    const detail =
+        '当前 SSH 用户尚未安装 Claude Code。确认后将在该用户目录安装 Claude Code 2.1.293 和 App 连接组件，完成后自动连接。';
+    await tester.pumpWidget(
+      _DialogHarness(
+        state: const AppUiState(
+          remoteSetup: RemoteSetupPrompt(
+            title: '安装 Claude Code',
+            detail: detail,
+            os: 'Linux',
+            architecture: 'x86_64',
+            home: '/home/tester',
+            targetVersion: '2.1.293',
+            agent: AgentKind.claudeCode,
+          ),
+        ),
+        onInstall: () => installs++,
+        onCancel: () => cancels++,
+      ),
+    );
+    expect(find.text('安装 Claude Code'), findsOneWidget);
+    expect(find.text(detail), findsOneWidget);
+    expect(find.text('Claude Code 2.1.293'), findsOneWidget);
+    expect(find.text('连接组件目录'), findsOneWidget);
+    expect(find.text('当前版本'), findsNothing);
+    expect(installs, 0);
+    await tester.tap(find.byKey(const ValueKey('remote-setup-cancel')));
+    expect(cancels, 1);
+    expect(installs, 0);
+    await tester.tap(find.byKey(const ValueKey('remote-setup-install')));
+    expect(installs, 1);
+  });
+
   testWidgets('keeps npm component processing separate from download bytes', (
     tester,
   ) async {

@@ -7389,15 +7389,34 @@ class AppController extends StateNotifier<AppUiState> {
     final localWindows = isLocalWindowsProfile(profile);
     final targetVersion = _agentVersion(profile, key.agent);
     final installationDetail = '将安装所选版本 ${key.agent.label} $targetVersion。';
-    final detail = inspection.detectedVersion == null
+    var detail = inspection.detectedVersion == null
         ? localWindows
               ? '${key.agent.label} 尚未安装，将在当前 Windows 用户目录安装。'
               : '${key.agent.label} 尚未安装，将在当前 SSH 用户目录安装。'
         : '${key.agent.label} 检测到 ${inspection.detectedVersion}，$installationDetail';
+    var title = localWindows
+        ? '安装 Windows 原生 ${key.agent.label}'
+        : '安装远程 ${key.agent.label}';
+    if (key.agent == AgentKind.claudeCode) {
+      final detected = inspection.detectedVersion;
+      if ((inspection.systemPath?.isEmpty ?? true) && detected == null) {
+        title = '安装 Claude Code';
+        detail =
+            '当前 SSH 用户尚未安装 Claude Code。确认后将在该用户目录安装 Claude Code $targetVersion 和 App 连接组件，完成后自动连接。';
+      } else if (ClaudeCodeRuntimeProbe(
+        version: detected,
+      ).matchesVersion(targetVersion)) {
+        title = '安装 Claude Code 连接组件';
+        detail =
+            '已安装目标版本 Claude Code $targetVersion，不会重新下载 CLI。确认后将补齐连接所需组件，保留已有登录和配置。';
+      } else {
+        title = '切换 Claude Code 版本';
+        detail =
+            '确认后将把当前 SSH 用户已有的 Claude Code 切换到 $targetVersion，并更新 App 连接组件。已有登录和配置会保留。';
+      }
+    }
     final prompt = RemoteSetupPrompt(
-      title: localWindows
-          ? '安装 Windows 原生 ${key.agent.label}'
-          : '安装远程 ${key.agent.label}',
+      title: title,
       detail: detail,
       os: inspection.os,
       architecture: inspection.architecture,

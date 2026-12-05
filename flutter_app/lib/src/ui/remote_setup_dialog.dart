@@ -82,8 +82,7 @@ class _RemoteSetupDialogState extends State<RemoteSetupDialog> {
     final inProgress = widget.state.setupInProgress;
     final failed = _setupFailed(widget.state);
     final display = _RemoteSetupDisplay.fromPrompt(setup);
-    final isClaude = setup.agent == AgentKind.claudeCode;
-    final title = isClaude ? '安装/切换 Claude Code' : setup.title;
+    final title = setup.title;
 
     return Positioned.fill(
       key: const ValueKey('remote-setup-overlay'),
@@ -139,10 +138,7 @@ class _RemoteSetupDialogState extends State<RemoteSetupDialog> {
                                               CrossAxisAlignment.stretch,
                                           children: [
                                             Text(
-                                              isClaude
-                                                  ? '将升级或降级当前 SSH 用户已有的 Claude Code，保留现有登录和配置。安装完成后自动连接。'
-                                                  : setup.agent ==
-                                                        AgentKind.codex
+                                              setup.agent == AgentKind.codex
                                                   ? '将在此服务器安装 Codex ${_codexTargetVersion(setup)}，完成后自动连接。'
                                                   : setup.detail,
                                               key: const ValueKey(
@@ -295,7 +291,7 @@ class _RuntimeInformation extends StatelessWidget {
           _InformationLine(
             key: const ValueKey('remote-setup-install-path'),
             icon: Icons.folder_outlined,
-            label: '安装位置',
+            label: setup.agent == AgentKind.claudeCode ? '连接组件目录' : '安装位置',
             value: display.installPath,
             monospace: true,
           ),
@@ -655,10 +651,10 @@ class _RemoteSetupDisplay {
       ),
       AgentKind.claudeCode => _RemoteSetupDisplay(
         versionLine:
-            'Claude Code ${setup.targetVersion ?? defaultClaudeCodeVersion} · 升级/降级服务器现有 CLI',
+            'Claude Code ${setup.targetVersion ?? defaultClaudeCodeVersion}',
         installPath: '$sharedRoot/claude',
         bridgePath: '$home/.local/bin/codex-remote-claude-bridge',
-        proxyDescription: '仅用于本次 Claude Code 下载，并保存到此服务器',
+        proxyDescription: '仅用于本次 Claude Code 和所需 Node.js 的下载，并保存到此服务器',
       ),
     };
   }

@@ -1946,7 +1946,7 @@ class _ServerEditor extends StatelessWidget {
                                       labelText: 'Claude Code 版本',
                                       helperText:
                                           claudeCodeVersionsError ??
-                                          '升级或降级此服务器已有的 Claude Code，保留现有登录和配置。',
+                                          '选择当前 SSH 用户要安装或切换的 Claude Code 版本，保留已有登录和配置。',
                                       helperMaxLines: 3,
                                       suffixIcon: IconButton(
                                         tooltip: '刷新 Claude Code 版本列表',

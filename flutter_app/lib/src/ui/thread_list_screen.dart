@@ -760,14 +760,13 @@ String? _catalogError(AppUiState state, AgentKind agent) => switch (agent) {
 String _versionActionDetail(AgentKind agent) => switch (agent) {
   AgentKind.codex => '升级或降级托管 Codex CLI',
   AgentKind.openCode => '升级或降级托管 OpenCode CLI',
-  AgentKind.claudeCode => '升级或降级服务器现有 Claude Code CLI',
+  AgentKind.claudeCode => '安装或切换服务器上的 Claude Code 版本',
 };
 
 String _versionDialogDetail(AgentKind agent) => switch (agent) {
   AgentKind.codex => '只影响当前服务器托管的 Codex CLI，不会修改模型地址、API 密钥或历史对话。',
   AgentKind.openCode => '只影响当前服务器托管的 OpenCode CLI，不会修改模型地址、API 密钥或历史对话。',
-  AgentKind.claudeCode =>
-    '直接升级或降级当前 SSH 用户的 Claude Code CLI；服务器现有登录凭据和配置目录会保留。',
+  AgentKind.claudeCode => '安装或切换当前 SSH 用户的 Claude Code CLI；已有登录和配置会保留。',
 };
 
 class _SettingsActionRow extends StatelessWidget {

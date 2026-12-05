@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:codex_remote/src/agent/agent_connection_manager.dart';
+import 'package:codex_remote/src/agent/claude_code_bootstrap.dart';
 import 'package:codex_remote/src/agent/codex_protocol.dart';
 import 'package:codex_remote/src/agent/codex_version_catalog.dart';
 import 'package:codex_remote/src/agent/npm_version_catalog.dart';
@@ -1360,6 +1361,7 @@ class _RuntimeAgent extends _FailingTurnAgent
   Completer<void>? installGate;
   int inspectCalls = 0;
   final List<String> inspectedVersions = [];
+  String? initialClaudeVersion;
   int installCalls = 0;
   String? installedProxy;
   String? installedVersion;
@@ -1381,6 +1383,39 @@ class _RuntimeAgent extends _FailingTurnAgent
     final gate = inspectGate;
     inspectGate = null;
     await gate?.future;
+    if (runtimeKind == AgentKind.claudeCode) {
+      const bridge = 'fixture bridge';
+      final detected = installed ? installedVersion : initialClaudeVersion;
+      // Use the production probe decoder: a mock that always marks a missing
+      // CLI installable would hide a regression in the tab-to-prompt path.
+      return ClaudeCodeBootstrap.inspect(
+        [
+          '__CODEX_REMOTE_OS=Linux',
+          '__CODEX_REMOTE_ARCH=x86_64',
+          '__CODEX_REMOTE_HOME=/root',
+          '__CODEX_REMOTE_LIBC=glibc',
+          '__CODEX_REMOTE_HAS_SHELL=1',
+          '__CODEX_REMOTE_HAS_TAR=1',
+          '__CODEX_REMOTE_HAS_SHA256=1',
+          '__CODEX_REMOTE_HAS_FLOCK=1',
+          '__CODEX_REMOTE_HAS_SETSID_WAIT=1',
+          '__CODEX_REMOTE_DOWNLOADER=curl',
+          '__CODEX_REMOTE_CLAUDE_HAS_BASH=1',
+          '__CODEX_REMOTE_CLAUDE_NODE=/usr/bin/node',
+          if (detected != null) ...[
+            '__CODEX_REMOTE_CLAUDE_PATH=/root/.local/bin/claude',
+            '__CODEX_REMOTE_CLAUDE_VERSION=$detected (Claude Code)',
+          ],
+          if (installed) ...[
+            '__CODEX_REMOTE_CLAUDE_BRIDGE=/root/.local/bin/codex-remote-claude-bridge',
+            '__CODEX_REMOTE_CLAUDE_BRIDGE_SHA256=${ClaudeCodeBootstrap.bridgeSha256(bridge)}',
+            '__CODEX_REMOTE_CLAUDE_LAUNCHER_SHA256=${ClaudeCodeBootstrap.bridgeSha256(ClaudeCodeBootstrap.launcherSource)}',
+          ],
+        ].join('\n'),
+        bridgeSource: bridge,
+        claudeVersion: selectedVersion(profile),
+      );
+    }
     return AgentRuntimeInspection(
       os: 'Linux',
       architecture: 'x86_64',
@@ -2330,6 +2365,66 @@ void main() {
       expect(controller.state.error, isNull);
     },
   );
+
+  for (final existingVersion in <String?>[null, '2.1.292', '2.1.293']) {
+    test(
+      'Claude selection prompts before installing (initial $existingVersion)',
+      () async {
+        final profile = _firstProfile.copyWith(
+          workspacePromptShown: true,
+          claudeCodeVersion: '2.1.293',
+        );
+        final store = _MemoryProfileStore(
+          StoredProfiles(profiles: [profile], selectedProfileId: profile.id),
+        );
+        final connections = ServerConnectionManager(
+          clientFactory: _FingerprintClient.new,
+        );
+        await connections.connect(profile);
+        final claude = _RuntimeAgent(runtimeKind: AgentKind.claudeCode)
+          ..initialClaudeVersion = existingVersion;
+        final agents = AgentConnectionManager(
+          connections,
+          clientFactory: (kind) =>
+              kind == AgentKind.claudeCode ? claude : _FailingTurnAgent(),
+        );
+        final controller = AppController(store, connections, agents);
+        addTearDown(() async {
+          controller.dispose();
+          await agents.close();
+          await connections.close();
+        });
+        await _waitUntilInitialized(controller);
+        controller.selectAgent(AgentKind.claudeCode);
+        await _waitUntil(
+          () => controller.state.remoteSetup?.agent == AgentKind.claudeCode,
+        );
+        final prompt = controller.state.remoteSetup!;
+        expect(prompt.title, switch (existingVersion) {
+          null => '安装 Claude Code',
+          '2.1.293' => '安装 Claude Code 连接组件',
+          _ => '切换 Claude Code 版本',
+        });
+        expect(prompt.targetVersion, '2.1.293');
+        expect(prompt.detail, contains('确认后'));
+        expect(claude.installCalls, 0);
+        controller.cancelRemoteSetup();
+        expect(controller.state.remoteSetup, isNull);
+        expect(claude.installCalls, 0);
+        expect(claude.connected, isFalse);
+        if (existingVersion == null) {
+          controller.selectAgent(AgentKind.claudeCode);
+          await _waitUntil(() => controller.state.remoteSetup != null);
+          expect(claude.inspectCalls, 2);
+          await controller.installRemoteSetup('');
+          expect(claude.installCalls, 1);
+          expect(claude.inspectedVersions, ['2.1.293', '2.1.293', '2.1.293']);
+          expect(claude.connected, isTrue);
+          expect(controller.state.remoteSetup, isNull);
+        }
+      },
+    );
+  }
 
   test(
     'local Linux connect starts once and persists the fixed profile',

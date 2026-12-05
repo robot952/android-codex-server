@@ -385,6 +385,10 @@ HOME/配置和 loopback Anthropic fixture，覆盖工具授权/拒绝、停止�
 quick/check/full/publish 中执行，当前不复用其结果缓存。新增 Claude 能力还应运行 adapter、控制器和
 UI 回归；Linux fixture 不替代用户手机与已认证服务器的端到端验收。
 
+Claude Code 首次安装改动要覆盖未装 CLI 时的只读探测、取消/确认、指定版本、可选代理、
+缺 Node 的共享运行时准备、失败重试和安装后复检。默认用临时 HOME、隔离 PATH 与受控下载器；
+不要为运行回归在用户服务器安装 CLI 或替用户登录。
+
 子 Agent 模型相关的改动必须用真实 CLI 手工复核，fixture 只能证明 bridge 传了什么，不能证明 CLI
 采用了它。复核方式：用独立 `CLAUDE_CONFIG_DIR` 复制当前配置，分别以「会话级指定具体模型」「会话级
 跟随主模型」「未设而跟随设置页默认」三种输入各派一个子代理，再读
