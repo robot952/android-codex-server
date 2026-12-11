@@ -576,6 +576,8 @@ Codex 默认版本升级时先将匹配版本安装到仓库忽略的独立测�
 app-server schema；不要升级正在使用的系统 Codex 或操作用户会话。使用该二进制运行
 `CODEX_TEST_BIN=/absolute/path/to/codex node scripts/test-codex-history-relay-live.cjs`，覆盖历史兼容、
 分支分页、供应商模型目录、停止后继续及迟到停止；提问与 writer 占用另用本节相关原生入口验证。
+子 Agent 派工专项使用同一 `CODEX_TEST_BIN` 运行 `node scripts/test-codex-subagent-relay.cjs`。
+它在临时 HOME 启动父、子 Agent，通过回环模拟供应商核对模型实际收到的中文任务正文。
 Flutter 模型分页回归覆盖隐藏模型、供应商、游标异常、分页上限、断线和失败不发布部分结果；
 事件 reducer 回归同时覆盖前台及后台旧回合通知隔离。默认版本变更保留已有 Profile 的明确版本选择。
 

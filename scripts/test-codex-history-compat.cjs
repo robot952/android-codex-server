@@ -124,6 +124,54 @@ scenario("does not guess opaque tokens, encoded envelopes or ambiguous short con
   }
 });
 
+function routedHeader(type, author, recipient) {
+  return { type: "input_text", text: `Message Type: ${type}\nTask name: ${recipient}\nSender: ${author}\nPayload:\n` };
+}
+
+scenario("recovers the exact native parent task and agent mail in either direction", () => {
+  for (const [type, author, recipient, text] of [
+    ["NEW_TASK", "/root", "/root/worker", "核对本轮筛选状态并汇报结果"],
+    ["MESSAGE", "/root/worker", "/root", "  已核实\n第二行。\r\n"],
+    ["MESSAGE", "/root", "/root/worker", "请继续"],
+    ["MESSAGE", "/root/worker", "/root/another_agent", "check the filter"],
+  ]) {
+    const header = routedHeader(type, author, recipient);
+    const source = freeze(request([header, encrypted(text)], { author, recipient }));
+    const result = normalizeResponsesHistory(source);
+    assert.equal(result.converted, 1);
+    assert.equal(result.value.input[0].content[0], header);
+    assert.deepEqual(result.value.input[0].content[1], { type: "input_text", text });
+    assert.equal(source.input[0].content[1].encrypted_content, text);
+    assert.equal(normalizeResponsesHistory(result.value).value, result.value);
+  }
+});
+
+scenario("requires the precise native route and clear plaintext for split agent payloads", () => {
+  const author = "/root";
+  const recipient = "/root/worker";
+  const header = routedHeader("NEW_TASK", author, recipient);
+  const task = encrypted("核对本轮筛选状态并汇报结果");
+  const invalidBlocks = [
+    [task], [task, header], [header, task, task],
+    [{ ...header, type: "output_text" }, task],
+    [{ ...header, text: header.text + "extra" }, task],
+    [routedHeader("NEW_TASK", author, "/root/other"), task],
+    [routedHeader("MESSAGE", "/root/other", recipient), task],
+    [routedHeader("UNKNOWN", author, recipient), task],
+    ...["", "aXBhZA==", "QUJD REVG", "QUJD\nREVG\nR0hJ", "A".repeat(65536), "QUJD\u00a0REVG", "gAAAA_SYNTHETIC_CIPHERTEXT==",
+      "future-envelope:应保留", "c2a-msg-v1:损坏", "c2c:v1:opaque", "核对\u0000状态",
+      "无效\ud800文本", "{\"nested\":\"正文\"}", "[\"正文\"]"].map(value => [header, encrypted(value)]),
+  ];
+  for (const blocks of invalidBlocks) {
+    const source = freeze(request(blocks, { author, recipient }));
+    assert.equal(normalizeResponsesHistory(source).value, source);
+  }
+  const combined = { ...routedHeader("FINAL_ANSWER", recipient, author) };
+  combined.text += "已完成";
+  const source = freeze(request([combined], { author: recipient, recipient: author }));
+  assert.equal(normalizeResponsesHistory(source).value, source);
+});
+
 scenario("keeps prose outside agent_message content and tool pairing untouched", () => {
   const text = "The worker returned a readable sentence. Its fields must stay scoped.";
   const source = freeze({ input: [
@@ -193,11 +241,24 @@ scenario("accepts canonical Base64URL with no padding or exactly valid padding",
   }
 });
 
+scenario("recovers standard Base64 task text including plus, slash and valid padding", () => {
+  for (const [text, payload] of [
+    ["\u083e\u083f", "4KC+4KC/"],
+    ["🙂", "8J+Zgg=="], ["🙂", "8J+Zgg"],
+    ["请仔细检查：测试边界。🙂", "6K+35LuU57uG5qOA5p+l77ya5rWL6K+V6L6555WM44CC8J+Zgg=="],
+  ]) {
+    const result = normalizeResponsesHistory(freeze(request([encrypted(`c2a-msg-v1:${payload}`)])));
+    assert.equal(result.converted, 1, payload);
+    assert.deepEqual(result.value.input[0].content, [{ type: "input_text", text }]);
+  }
+});
+
 scenario("preserves empty, invalid or noncanonical encoded contents", () => {
   for (const payload of [
     "", " ", "Zg ", " Zg", "Zg\n", "Zg\r\n", "Zg\t", "+w", "/w", "A", "AAAAA",
     "Zg=", "Zg===", "Zm8==", "Zm9v=", "Zm9v====", "Z=g", "=Zg", "====",
     "Zh", "Zh==", "Zm9", "Zm9=", "Zg!", "Zg%3D%3D", "ZgＡ",
+    "4KC+4KC_", "4KC-4KC/", "8J+Zgh==", "8J+Zgg=", "8J+Zgg===",
   ]) {
     const source = freeze(request([encrypted(`c2a-msg-v1:${payload}`)]));
     const result = normalizeResponsesHistory(source);

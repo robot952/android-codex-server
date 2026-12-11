@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.224+356，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.225+357，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -684,6 +684,11 @@ thread/name/set、review/start 和 thread/goal/get|set|clear。协议层保持 t
 用户消息的空 `item/started` 会先接管最近的本地乐观行，再由同 item id 的 completed 内容补全，不能短暂
 显示两条相同输入。
 未知通知保留但可忽略；未知 server request 回复 JSON-RPC -32601，避免远端永久等待。
+
+对配置了上游 URL 且经过 App 兼容代理的 Responses 请求，普通发送和上下文压缩共用同一处子 Agent 正文处理。
+Codex 0.171.0 的派工消息会把任务头和正文分成两个块。任务头与发送方、收件方匹配时，兼容层可以把误标为
+`encrypted_content` 的可辨认明文按原样发为 `input_text`。带 `c2a-msg-v1:` 的历史正文支持规范的
+标准 Base64 和 Base64URL，并校验 UTF-8。真正的密文和磁盘上的原始会话记录保留原样。
 
 Codex 的 `thread/start` 和 `thread/resume` 显式携带会话级配置
 `features.default_mode_request_user_input=true`，使普通 Default/Agent 模式也能使用已有提问弹窗。

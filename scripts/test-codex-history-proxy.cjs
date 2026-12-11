@@ -92,6 +92,12 @@ async function main() {
     const source = oldHistory();
     source.input[0].content.unshift({ type: "encrypted_content", encrypted_content: text });
     source.input.push({ type: "compaction", encrypted_content: "gAAAA_SYNTHETIC_SUMMARY==" });
+    const task = "检查过滤器状态";
+    const taskHeader = { type: "input_text", text: "Message Type: NEW_TASK\nTask name: /root/worker\nSender: /root\nPayload:\n" };
+    source.input.push({
+      type: "agent_message", author: "/root", recipient: "/root/worker",
+      content: [taskHeader, { type: "encrypted_content", encrypted_content: task }],
+    });
     const original = JSON.stringify(source);
     const seen = [];
     const upstream = await listen(http.createServer(async (req, res) => {
@@ -120,6 +126,8 @@ async function main() {
         assert.deepEqual(parsed.input[0].content[0], { type: "input_text", text });
         assert.deepEqual(parsed.input[0].content[2], source.input[0].content[2]);
         assert.deepEqual(parsed.input[1], source.input[1]);
+        assert.deepEqual(parsed.input[2], { ...source.input[2],
+          content: [taskHeader, { type: "input_text", text: task }] });
       }
     }
     assert.equal(seen.length, 7, "No automatic retries or duplicate submissions");
