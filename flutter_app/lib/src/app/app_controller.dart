@@ -3542,21 +3542,27 @@ class AppController extends StateNotifier<AppUiState> {
       profileId: profileId,
       agent: AgentKind.codex,
     );
+    var generation = _sessionNavigationGenerations[key] ?? 0;
+    bool current() =>
+        _isCurrentSessionNavigation(key, generation, thread.id) &&
+        state.screen == AppScreen.work;
     _flushPendingDraft();
     state = state.copyWith(loading: true, submitting: true, error: null);
     try {
       // Close this app's lane first, then terminate only matching Codex
       // app-server processes owned by the authenticated SSH user.
       await _agents.disconnect(profileId, agent: AgentKind.codex);
+      if (!current()) return;
       final output = await (host as RemoteServerScriptClient).runShellScript(
         buildCodexForceTakeoverScript(),
         timeout: const Duration(seconds: 15),
         maxOutputBytes: 64 * 1024,
       );
+      if (!current()) return;
       if (!RegExp(r'CODEX_TAKEOVER\|terminated\|[1-9]').hasMatch(output)) {
         throw StateError('未找到可接管的 Codex app-server，仍保持只读');
       }
-      final generation = _advanceSessionNavigation(key);
+      generation = _advanceSessionNavigation(key);
       await _openThreadInternal(
         thread: thread,
         targetScreen: AppScreen.work,
@@ -3564,7 +3570,7 @@ class AppController extends StateNotifier<AppUiState> {
         navigationGeneration: generation,
       );
     } catch (error) {
-      if (mounted && _isActiveThread(key, thread.id)) {
+      if (current()) {
         state = state.copyWith(
           loading: false,
           submitting: false,
@@ -3722,6 +3728,7 @@ class AppController extends StateNotifier<AppUiState> {
       profileId: normalizedProfileId,
       agent: agent,
     );
+    if (!mounted || !_isActiveKey(key)) return;
     if (_connections.states[normalizedProfileId]?.phase !=
         ConnectionPhase.connected) {
       state = state.copyWith(error: '服务器连接已断开，请重新连接后打开会话');
@@ -3735,6 +3742,7 @@ class AppController extends StateNotifier<AppUiState> {
     bool current() =>
         mounted &&
         _isActiveKey(key) &&
+        state.screen == AppScreen.threads &&
         (_sessionNavigationGenerations[key] ?? 0) == intent;
     if (thread == null) {
       // A completion can race the initial thread-list request.
@@ -3762,6 +3770,7 @@ class AppController extends StateNotifier<AppUiState> {
         return;
       }
     }
+    if (!current()) return;
     thread ??= AgentThread(
       id: normalizedThreadId,
       title: '已完成的会话',

@@ -374,6 +374,49 @@ void main() {
     expect(platform.installRequests, 1);
   });
 
+  test('a stale installer failure preserves a newer download', () async {
+    final platform = _BlockingInstallUpdatePlatform();
+    final preferences = MemoryAppUpdatePreferences();
+    final controller = AppUpdateController(
+      platform: platform,
+      preferencesLoader: () async => preferences,
+      versionLoader: () async => '1.8.0',
+      autoCheck: false,
+      pollInterval: Duration.zero,
+    );
+    addTearDown(controller.dispose);
+    await controller.startDownload(
+      const AppUpdateInfo(versionName: '1.8.1', changes: []),
+    );
+    await _waitUntil(
+      () =>
+          controller.state.download.status ==
+          AppUpdateDownloadStatus.downloaded,
+    );
+
+    final installation = controller.installDownloadedUpdate();
+    await platform.installStarted.future;
+    await controller.startDownload(
+      const AppUpdateInfo(versionName: '1.8.2', changes: []),
+    );
+    await _waitUntil(
+      () =>
+          controller.state.download.status ==
+          AppUpdateDownloadStatus.downloaded,
+    );
+    platform.installRelease.completeError(StateError('old installer failed'));
+
+    expect(await installation, isFalse);
+    expect(controller.state.download.downloadId, '43');
+    expect(controller.state.download.versionName, '1.8.2');
+    expect(
+      controller.state.download.status,
+      AppUpdateDownloadStatus.downloaded,
+    );
+    expect(controller.state.download.errorMessage, isNull);
+    expect(preferences.pendingDownload?.downloadId, '43');
+  });
+
   test(
     'a null query result preserves the recoverable download record',
     () async {
@@ -512,6 +555,7 @@ class _FakeUpdatePlatform implements AppUpdatePlatform {
   final List<AppUpdateDownloadSnapshot?> _snapshots;
   String? enqueuedFileName;
   var _queries = 0;
+  var _nextDownloadId = 42;
   int installRequests = 0;
   final List<String> removedDownloadIds = <String>[];
 
@@ -523,7 +567,7 @@ class _FakeUpdatePlatform implements AppUpdatePlatform {
     required String fileName,
   }) async {
     enqueuedFileName = fileName;
-    return '42';
+    return '${_nextDownloadId++}';
   }
 
   @override

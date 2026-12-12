@@ -105,6 +105,29 @@ class _BlockingFirstSaveProfileStore extends _MemoryProfileStore {
   }
 }
 
+class _GatedAgentSelectionStore extends _MemoryProfileStore {
+  _GatedAgentSelectionStore(super.value);
+
+  final started = Completer<void>();
+  final release = Completer<void>();
+  bool armed = false;
+
+  @override
+  Future<void> save(StoredProfiles value) async {
+    if (armed &&
+        value.selectedProfileId == _firstProfile.id &&
+        value.profiles
+                .firstWhere((profile) => profile.id == _firstProfile.id)
+                .activeAgent ==
+            AgentKind.codex) {
+      armed = false;
+      started.complete();
+      await release.future;
+    }
+    await super.save(value);
+  }
+}
+
 class _FingerprintClient
     implements RemoteServerClient, RemoteServerKeepAliveClient {
   _FingerprintClient({
@@ -1681,7 +1704,127 @@ class _DeepLinkInspectionAgent extends _SubAgentNavigationAgent
   }
 }
 
+class _GatedTakeoverHost extends _FingerprintClient
+    implements RemoteServerScriptClient {
+  final started = Completer<void>();
+  final result = Completer<String>();
+
+  @override
+  Future<String> runShellScript(
+    String script, {
+    Duration timeout = const Duration(seconds: 15),
+    int maxOutputBytes = 1024 * 1024,
+  }) {
+    started.complete();
+    return result.future;
+  }
+}
+
+class _ExternallyOwnedNavigationAgent extends _SubAgentNavigationAgent {
+  static final ownedThread = _SubAgentNavigationAgent.rootThread.copyWith(
+    isExternallyOwned: true,
+  );
+
+  @override
+  Future<AgentSession> resumeThread(
+    String threadId, {
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+  }) async {
+    resumedThreadIds.add(threadId);
+    return AgentSession(
+      thread: ownedThread,
+      timeline: _SubAgentNavigationAgent.rootTimeline,
+    );
+  }
+}
+
 void main() {
+  test(
+    'completion notification does not open on a newly selected server',
+    () async {
+      final profiles = [
+        _firstProfile.copyWith(workspacePromptShown: true),
+        _secondProfile.copyWith(workspacePromptShown: true),
+      ];
+      final store = _GatedAgentSelectionStore(
+        StoredProfiles(profiles: profiles, selectedProfileId: _firstProfile.id),
+      );
+      final connections = ServerConnectionManager(
+        profiledClientFactory: (_) => _FingerprintClient(),
+      );
+      final agents = AgentConnectionManager(
+        connections,
+        clientFactory: (kind) => _SubAgentNavigationAgent(agentKind: kind),
+      );
+      final controller = AppController(store, connections, agents);
+      addTearDown(() async {
+        controller.dispose();
+        await agents.close();
+        await connections.close();
+      });
+      await _waitUntilInitialized(controller);
+      await controller.requestConnect(profiles.first);
+      await controller.ensureActiveAgent();
+      controller.selectAgent(AgentKind.openCode);
+      await _waitUntil(
+        () => controller.state.activeAgent == AgentKind.openCode,
+      );
+      await controller.ensureActiveAgent();
+      await controller.requestConnect(profiles.last);
+      await controller.ensureActiveAgent();
+      controller.selectProfile(_firstProfile.id);
+      await _waitUntil(
+        () =>
+            controller.state.selectedProfileId == _firstProfile.id &&
+            controller.state.activeAgent == AgentKind.openCode,
+      );
+      await pumpEventQueue();
+
+      store.armed = true;
+      final pending = controller.openCompletedThread(
+        _firstProfile.id,
+        AgentKind.codex,
+        _SubAgentNavigationAgent.rootThread.id,
+      );
+      await store.started.future;
+      controller.selectProfile(_secondProfile.id);
+      await _waitUntil(
+        () => controller.state.selectedProfileId == _secondProfile.id,
+      );
+      store.release.complete();
+      await pending;
+      await pumpEventQueue();
+
+      expect(controller.state.selectedProfileId, _secondProfile.id);
+      expect(controller.state.screen, AppScreen.threads);
+      expect(controller.state.activeThread, isNull);
+      expect(controller.state.error, isNull);
+    },
+  );
+
+  test(
+    'completed takeover does not reopen a conversation after leaving',
+    () async {
+      final host = _GatedTakeoverHost();
+      final agent = _ExternallyOwnedNavigationAgent();
+      final h = await _createSubAgentHarness(agent: agent, host: host);
+      expect(h.controller.state.activeThread?.isExternallyOwned, isTrue);
+      final originalResumes = agent.resumedThreadIds.length;
+
+      final pending = h.controller.forceTakeoverActiveThread();
+      await host.started.future;
+      h.controller.backToThreadList();
+      host.result.complete('CODEX_TAKEOVER|terminated|1');
+      await pending;
+      await pumpEventQueue();
+
+      expect(h.controller.state.screen, AppScreen.threads);
+      expect(h.controller.state.activeThread, isNull);
+      expect(h.controller.state.loading, isFalse);
+      expect(agent.resumedThreadIds.length, originalResumes);
+    },
+  );
+
   for (final fails in [false, true]) {
     test(
       'late SSH completion does not change another server (failure=$fails)',

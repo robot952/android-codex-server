@@ -2093,6 +2093,7 @@ async function completeSession(sessionID, error) {
   const turn = activeTurns.get(sessionID);
   if (!turn) return;
   await emitCurrentTurn(sessionID, turn);
+  if (activeTurns.get(sessionID) !== turn) return;
   activeTurns.delete(sessionID);
   notify("turn/completed", {
     threadId: sessionID,
@@ -2605,12 +2606,12 @@ function createRpcLineScheduler(ready, processor, reportError) {
         trackConcurrentRead(task);
         return task;
       }
-      const waitForReads = requiresConcurrentReadBarrier(line);
+      const precedingReads = requiresConcurrentReadBarrier(line) ? Array.from(concurrentReads) : [];
       serialChain = serialChain.then(async function () {
         // Provider configuration writes must observe earlier catalog reads. Interactive session
         // operations are independent and must never queue behind a slow model/session listing.
-        if (waitForReads && concurrentReads.size) {
-          await Promise.allSettled(Array.from(concurrentReads));
+        if (precedingReads.length) {
+          await Promise.allSettled(precedingReads);
         }
         return processor(line);
       }).catch(reportError);

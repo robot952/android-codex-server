@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:codex_remote/src/agent/remote_bootstrap.dart';
 import 'package:codex_remote/src/agent/remote_install_error.dart';
+import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,122 @@ class _FakeSshClient implements SSHClient {
   }) async {
     commands.add(command);
     return session;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _SftpSshClient implements SSHClient {
+  _SftpSshClient(this.client);
+
+  final SftpClient client;
+
+  @override
+  Future<SftpClient> sftp() async => client;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _CopySftpClient implements SftpClient {
+  _CopySftpClient({this.sourceDirectory = false, this.collideOnCreate = false});
+
+  static const source = '/source/item';
+  static const destination = '/destination';
+  static const target = '/destination/item';
+  final bool sourceDirectory;
+  final bool collideOnCreate;
+  final sourceFile = _CopySftpFile();
+  final targetFile = _CopySftpFile(failWrite: true);
+  final removedPaths = <String>[];
+  bool targetExists = false;
+  bool wasClosed = false;
+
+  SftpFileAttrs _attributes(bool directory) => SftpFileAttrs(
+    size: directory ? 0 : 3,
+    mode: SftpFileMode.value(directory ? 0x4000 : 0x8000),
+  );
+
+  @override
+  Future<String> absolute(String path) async => path;
+
+  @override
+  Future<SftpFileAttrs> stat(String path, {bool followLink = true}) async {
+    if (path == destination) return _attributes(true);
+    if (path == source || (path == target && targetExists)) {
+      return _attributes(sourceDirectory);
+    }
+    throw SftpStatusError(SftpStatusCode.noSuchFile, 'Missing');
+  }
+
+  void _createTarget(String path) {
+    if (path != target) throw StateError('Unexpected target $path');
+    targetExists = true;
+    if (collideOnCreate) {
+      throw SftpStatusError(SftpStatusCode.failure, 'Target already exists');
+    }
+  }
+
+  @override
+  Future<SftpFile> open(
+    String path, {
+    SftpFileOpenMode mode = SftpFileOpenMode.read,
+  }) async {
+    if (path == source) return sourceFile;
+    _createTarget(path);
+    return targetFile;
+  }
+
+  @override
+  Future<void> mkdir(String path, [SftpFileAttrs? attrs]) async {
+    _createTarget(path);
+  }
+
+  @override
+  Stream<List<SftpName>> readdir(String path) => const Stream.empty();
+
+  @override
+  Future<void> remove(String path) async {
+    removedPaths.add(path);
+    targetExists = false;
+  }
+
+  @override
+  Future<void> rmdir(String path) => remove(path);
+
+  @override
+  Future<void> close() async {
+    wasClosed = true;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _CopySftpFile implements SftpFile {
+  _CopySftpFile({this.failWrite = false});
+
+  final bool failWrite;
+  bool wasClosed = false;
+
+  @override
+  Stream<Uint8List> read({
+    int? length,
+    int offset = 0,
+    void Function(int bytesRead)? onProgress,
+    int chunkSize = 32768,
+    int maxPendingRequests = 1,
+  }) => Stream.value(Uint8List.fromList(<int>[1, 2, 3]));
+
+  @override
+  Future<void> writeBytes(Uint8List data, {int offset = 0}) async {
+    if (failWrite) throw StateError('Write failed');
+  }
+
+  @override
+  Future<void> close() async {
+    wasClosed = true;
   }
 
   @override
@@ -121,6 +238,54 @@ class _FakeSshSession implements SSHSession {
 }
 
 void main() {
+  for (final directory in <bool>[false, true]) {
+    test(
+      'copy preserves a concurrently created ${directory ? 'directory' : 'file'}',
+      () async {
+        final sftp = _CopySftpClient(
+          sourceDirectory: directory,
+          collideOnCreate: true,
+        );
+        final client = _ConnectedTestClient(_SftpSshClient(sftp));
+
+        await expectLater(
+          client.transferRemoteFiles(
+            <String>[_CopySftpClient.source],
+            _CopySftpClient.destination,
+            RemoteFileTransferMode.copy,
+          ),
+          throwsA(isA<SftpStatusError>()),
+        );
+
+        expect(sftp.targetExists, isTrue);
+        expect(sftp.removedPaths, isEmpty);
+        expect(sftp.wasClosed, isTrue);
+        if (!directory) expect(sftp.sourceFile.wasClosed, isTrue);
+        expect(sftp.targetFile.wasClosed, isFalse);
+      },
+    );
+  }
+
+  test('copy removes its own partial file after a write failure', () async {
+    final sftp = _CopySftpClient();
+    final client = _ConnectedTestClient(_SftpSshClient(sftp));
+
+    await expectLater(
+      client.transferRemoteFiles(
+        <String>[_CopySftpClient.source],
+        _CopySftpClient.destination,
+        RemoteFileTransferMode.copy,
+      ),
+      throwsA(isA<StateError>()),
+    );
+
+    expect(sftp.targetExists, isFalse);
+    expect(sftp.removedPaths, <String>[_CopySftpClient.target]);
+    expect(sftp.sourceFile.wasClosed, isTrue);
+    expect(sftp.targetFile.wasClosed, isTrue);
+    expect(sftp.wasClosed, isTrue);
+  });
+
   test('runs shell scripts through fixed sh -s command and stdin', () async {
     const apiKey = 'secret-key-not-for-command-line';
     const script = 'printf "%s" "$apiKey"\n';

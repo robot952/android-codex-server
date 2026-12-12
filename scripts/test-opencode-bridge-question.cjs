@@ -150,6 +150,7 @@ const server = http.createServer(async (request, response) => {
       emit("message.part.updated", { part: questionPart });
       emit("message.part.updated", { part: answerPart });
       emit("question.replied", { requestID: "question-1", sessionID: "session-1" });
+      emit("session.status", { sessionID: "session-1", status: { type: "idle" } });
       emit("session.idle", { sessionID: "session-1" });
     }, 20);
     return;
@@ -182,6 +183,7 @@ const server = http.createServer(async (request, response) => {
     return;
   }
   if (request.method === "GET" && url.pathname === "/session/session-1/message") {
+    await new Promise(resolve => setTimeout(resolve, 40));
     json(response, sessionMessages);
     return;
   }
@@ -299,6 +301,12 @@ async function main() {
     assert.deepEqual(reply.body, { answers: [["快速"]] });
     const completion = await waitFor(message => message.method === "turn/completed", 5_000);
     assert.equal(completion.params.turn.id, turn.turn.id);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    assert.equal(
+      messages.filter(message => message.method === "turn/completed").length,
+      1,
+      "overlapping idle notifications must complete a turn once",
+    );
     const repeatedUserItems = messages.filter(message =>
       message.method === "item/completed" &&
       message.params && message.params.item && message.params.item.id === "user-message-1",

@@ -1040,6 +1040,87 @@ void main() {
     await manager.close();
   });
 
+  for (final probe in [false, true]) {
+    final operation = probe ? 'fingerprint probe' : 'connection';
+
+    test('stale $operation timeout cannot overwrite a replacement', () async {
+      final oldClient = probe
+          ? _FakeClient(probeResult: Completer<String>().future)
+          : _HangingConnectClient();
+      final replacementClient = _FakeClient();
+      final clients = [oldClient, replacementClient];
+      final manager = ServerConnectionManager(
+        clientFactory: () => clients.removeAt(0),
+        connectionTimeout: const Duration(milliseconds: 20),
+      );
+      final pending = probe
+          ? manager.probeFingerprint(first)
+          : manager.connect(first);
+      final completion = expectLater(pending, throwsA(isA<TimeoutException>()));
+      await Future<void>.delayed(Duration.zero);
+
+      final replacement = first.copyWith(host: 'replacement.example');
+      await manager.connect(replacement);
+      final replacementLease = manager.connectedLease(replacement)!;
+      await completion;
+
+      expect(manager.states[first.id]?.phase, ConnectionPhase.connected);
+      expect(manager.isLeaseCurrent(replacement, replacementLease), isTrue);
+      expect(replacementClient.wasClosed, isFalse);
+      await manager.close();
+    });
+
+    test(
+      'stale $operation timeout cannot recreate a removed profile',
+      () async {
+        final client = probe
+            ? _FakeClient(probeResult: Completer<String>().future)
+            : _HangingConnectClient();
+        final manager = ServerConnectionManager(
+          clientFactory: () => client,
+          connectionTimeout: const Duration(milliseconds: 20),
+        );
+        final pending = probe
+            ? manager.probeFingerprint(first)
+            : manager.connect(first);
+        final completion = expectLater(
+          pending,
+          throwsA(isA<TimeoutException>()),
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        manager.remove(first.id);
+        await completion;
+
+        expect(manager.states, isNot(contains(first.id)));
+        await manager.close();
+      },
+    );
+
+    test('stale $operation timeout cannot overwrite cancellation', () async {
+      final client = probe
+          ? _FakeClient(probeResult: Completer<String>().future)
+          : _HangingConnectClient();
+      final manager = ServerConnectionManager(
+        clientFactory: () => client,
+        connectionTimeout: const Duration(milliseconds: 20),
+      );
+      final pending = probe
+          ? manager.probeFingerprint(first)
+          : manager.connect(first);
+      final completion = expectLater(pending, throwsA(isA<TimeoutException>()));
+      await Future<void>.delayed(Duration.zero);
+
+      manager.cancelConnection(first.id);
+      final cancelledState = manager.states[first.id];
+      await completion;
+
+      expect(manager.states[first.id], cancelledState);
+      expect(manager.states[first.id]?.phase, ConnectionPhase.disconnected);
+      await manager.close();
+    });
+  }
+
   test('reports connection failures without affecting other entries', () async {
     final clients = <_FakeClient>[
       _FakeClient(connectError: StateError('认证失败')),

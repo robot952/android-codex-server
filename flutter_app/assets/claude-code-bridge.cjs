@@ -1576,6 +1576,7 @@ class ClaudeBridge {
         const fingerprint = assistantBlockFingerprint(block);
         const previous = run.lastAssistantBlocks[index];
         const duplicateBlock = !!(fingerprint && previous?.fingerprint === fingerprint);
+        let canonicalId = id;
         if (block.type === "text") {
           if (streamPrefix) {
             const suffix = finalText.slice(streamItem.text.length);
@@ -1587,6 +1588,7 @@ class ClaudeBridge {
         } else if (block.type === "tool_use") {
           // Tool IDs are also unstable across assistant snapshots. Keep the
           // first card and let its later tool_result update that card.
+          canonicalId = duplicateBlock ? previous.id : block.id;
           if (!duplicateBlock) {
             // A SendMessage naming an agent the bridge never saw start is not a
             // collaborator this app can open, so it stays an ordinary card.
@@ -1607,7 +1609,7 @@ class ClaudeBridge {
           // For tool blocks the item ID is block.id, while text uses the
           // generated/stream item ID. Keeping the canonical ID here makes the
           // alias above point at the actual persisted tool card.
-          nextAssistantBlocks[index] = { fingerprint, id: block.type === "tool_use" ? block.id : id };
+          nextAssistantBlocks[index] = { fingerprint, id: canonicalId };
         }
       });
       run.lastAssistantBlocks = nextAssistantBlocks;

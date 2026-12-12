@@ -863,7 +863,7 @@ class AppUpdateController extends StateNotifier<AppUpdateState> {
         );
         return false;
       }
-      if (mounted) {
+      if (mounted && state.download.downloadId == id) {
         state = state.copyWith(
           download: AppUpdateDownloadState(
             versionName: state.download.versionName,

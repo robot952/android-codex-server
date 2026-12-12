@@ -93,12 +93,14 @@ class ServerConnectionManager {
       throw StateError('服务器指纹探测已失效');
     }
     final requestedGeneration = entry.generation;
+    int? operationGeneration;
     final operation = entry.lock.synchronized(() async {
       if (!_isCurrent(profile.id, entry) ||
           entry.generation != requestedGeneration) {
         throw StateError('服务器指纹探测已失效');
       }
       final generation = ++entry.generation;
+      operationGeneration = generation;
       _setState(
         profile.id,
         ConnectionState(
@@ -133,15 +135,19 @@ class ServerConnectionManager {
     try {
       return await operation.timeout(connectionTimeout);
     } on TimeoutException {
-      entry.generation++;
-      entry.client.close();
-      _setState(
-        profile.id,
-        const ConnectionState(
-          phase: ConnectionPhase.failed,
-          message: '读取 SSH 指纹超时，请检查地址和网络',
-        ),
-      );
+      if (_isCurrent(profile.id, entry) &&
+          operationGeneration != null &&
+          entry.generation == operationGeneration) {
+        entry.generation++;
+        entry.client.close();
+        _setState(
+          profile.id,
+          const ConnectionState(
+            phase: ConnectionPhase.failed,
+            message: '读取 SSH 指纹超时，请检查地址和网络',
+          ),
+        );
+      }
       throw TimeoutException('读取 SSH 指纹超时，请检查地址和网络');
     }
   }
@@ -153,6 +159,7 @@ class ServerConnectionManager {
       throw StateError('服务器连接已失效');
     }
     final requestedGeneration = entry.generation;
+    int? operationGeneration;
     final operation = entry.lock.synchronized(() async {
       if (!_isCurrent(profile.id, entry) ||
           entry.generation != requestedGeneration) {
@@ -180,6 +187,7 @@ class ServerConnectionManager {
         ),
       );
       final generation = ++entry.generation;
+      operationGeneration = generation;
       try {
         await entry.client.connect(profile).timeout(connectionTimeout);
         if (!_isCurrent(profile.id, entry) || generation != entry.generation) {
@@ -212,15 +220,19 @@ class ServerConnectionManager {
     try {
       await operation.timeout(connectionTimeout);
     } on TimeoutException {
-      entry.generation++;
-      entry.client.close();
-      _setState(
-        profile.id,
-        const ConnectionState(
-          phase: ConnectionPhase.failed,
-          message: 'SSH 连接超时，请检查地址、端口和网络',
-        ),
-      );
+      if (_isCurrent(profile.id, entry) &&
+          operationGeneration != null &&
+          entry.generation == operationGeneration) {
+        entry.generation++;
+        entry.client.close();
+        _setState(
+          profile.id,
+          const ConnectionState(
+            phase: ConnectionPhase.failed,
+            message: 'SSH 连接超时，请检查地址、端口和网络',
+          ),
+        );
+      }
       throw TimeoutException('SSH 连接超时，请检查地址、端口和网络');
     }
   }

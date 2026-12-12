@@ -81,6 +81,36 @@ async function configurationWritesRetainTheReadBarrier() {
   assert.deepEqual(errors, []);
 }
 
+async function configurationWritesDoNotWaitForLaterReads(blockEarlierRequest) {
+  const releaseEarlierRequest = deferred();
+  const events = [];
+  const errors = [];
+  const scheduler = bridge.createRpcLineScheduler(
+    Promise.resolve(),
+    function (line) {
+      const method = JSON.parse(line).method;
+      events.push(method);
+      if (method === "thread/start") return releaseEarlierRequest.promise;
+      return Promise.resolve();
+    },
+    function (error) { errors.push(error); },
+  );
+
+  if (blockEarlierRequest) scheduler.enqueue(rpcLine(1, "thread/start"));
+  const write = scheduler.enqueue(rpcLine(2, "agent/settings/write"));
+  const read = scheduler.enqueue(rpcLine(3, "model/list"));
+  releaseEarlierRequest.resolve();
+  await Promise.race([
+    Promise.all([write, read]),
+    failAfter(250, "configuration write waited for a later model/list"),
+  ]);
+  const expected = blockEarlierRequest ? ["thread/start"] : [];
+  expected.push("agent/settings/write", "model/list");
+  assert.deepEqual(events, expected);
+  assert.deepEqual(errors, []);
+  await scheduler.idle();
+}
+
 async function main() {
   assert.equal(bridge.isConcurrentReadLine(rpcLine(1, "model/list")), true);
   assert.equal(bridge.isConcurrentReadLine(rpcLine(2, "thread/start")), false);
@@ -88,6 +118,8 @@ async function main() {
   assert.equal(bridge.requiresConcurrentReadBarrier(rpcLine(4, "thread/start")), false);
   await interactiveRequestsDoNotWaitForListReads();
   await configurationWritesRetainTheReadBarrier();
+  await configurationWritesDoNotWaitForLaterReads(false);
+  await configurationWritesDoNotWaitForLaterReads(true);
   process.stdout.write("OpenCode bridge scheduling tests passed\n");
 }
 

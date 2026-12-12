@@ -169,7 +169,7 @@ void main() {
       expect(source, contains('module.exports = {'));
       expect(
         OpenCodeBootstrap.bridgeSha256(source),
-        'b3a5a4baa8e6c9550381c6c177f8a21002b4a1dbfa477d6a82f6fe91d1490e97',
+        '2a2202322f9b8864392a5460ef8ca266c7dee6ff5313df79852a8de514f91ef0',
       );
     });
 

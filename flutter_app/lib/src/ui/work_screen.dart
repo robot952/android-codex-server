@@ -4798,7 +4798,7 @@ class _MarkdownMessage extends StatelessWidget {
         }
       },
       child: MarkdownBody(
-        data: markdownWithVisibleLinkDestinations(text),
+        data: text,
         inlineSyntaxes: workMarkdownInlineSyntaxes,
         softLineBreak: true,
         styleSheet: base.copyWith(

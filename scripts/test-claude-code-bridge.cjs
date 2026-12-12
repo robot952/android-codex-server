@@ -209,9 +209,14 @@ function fakeClaudeMain() {
       send({ type: "assistant", message: { id: "snapshot-two", content: [
         { type: "text", text }, { type: "tool_use", id: "tool-two", name: "Bash", input: { command: "pwd" } },
       ] } });
-      // The result follows the second snapshot and carries its drifted ID.
-      // The bridge must resolve it to the first visible card.
-      send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool-two", content: "/home/yan", is_error: false }] } });
+      // More reconnects can change the tool ID again or reuse a previous one.
+      // Every alias must continue to target the first visible card.
+      for (const id of ["tool-three", "tool-two", "tool-four"]) {
+        send({ type: "assistant", message: { id: "snapshot-" + id, content: [
+          { type: "text", text }, { type: "tool_use", id, name: "Bash", input: { command: "pwd" } },
+        ] } });
+      }
+      send({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "tool-four", content: "/home/yan", is_error: false }] } });
       result("SEMANTIC_DUPLICATE_DONE");
     } else if (["permission", "question", "cancel-approval", "steer-held", "steer-rejected-late"].includes(scenario)) {
       request = scenario === "question"

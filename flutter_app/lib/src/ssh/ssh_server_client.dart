@@ -890,17 +890,21 @@ class DartSshServerClient
         if (mode == RemoteFileTransferMode.move) {
           await sftp.rename(plan.source, plan.target);
         } else {
+          var targetCreated = false;
           try {
             await _copyRemotePathRecursively(
               sftp,
               plan.source,
               plan.target,
               depth: 0,
+              onCreated: () => targetCreated = true,
             );
           } catch (_) {
-            try {
-              await _deleteRemotePathRecursively(sftp, plan.target, depth: 0);
-            } catch (_) {}
+            if (targetCreated) {
+              try {
+                await _deleteRemotePathRecursively(sftp, plan.target, depth: 0);
+              } catch (_) {}
+            }
             rethrow;
           }
         }
@@ -1386,12 +1390,14 @@ Future<void> _copyRemotePathRecursively(
   String source,
   String target, {
   required int depth,
+  void Function()? onCreated,
 }) async {
   if (depth > _maxRemoteTreeDepth) throw StateError('远程目录层级过深');
   final attributes = await sftp.stat(source, followLink: false);
   if (attributes.isSymbolicLink) throw StateError('不支持复制符号链接');
   if (attributes.isDirectory) {
     await sftp.mkdir(target);
+    onCreated?.call();
     await for (final names in sftp.readdir(source)) {
       for (final entry in names.where(_isValidRemoteFileEntry)) {
         await _copyRemotePathRecursively(
@@ -1419,6 +1425,7 @@ Future<void> _copyRemotePathRecursively(
           SftpFileOpenMode.write |
           SftpFileOpenMode.exclusive,
     );
+    onCreated?.call();
     var offset = 0;
     await for (final chunk in sourceFile.read(
       length: size,

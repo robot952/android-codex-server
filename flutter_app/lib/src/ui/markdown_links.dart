@@ -5,10 +5,6 @@ import 'package:markdown/markdown.dart' as md;
 import '../domain/conversation_deep_link.dart';
 import 'work_content.dart' show isPreviewableImagePath;
 
-final RegExp _markdownRemoteFileLink = RegExp(r'\[([^\]\r\n]+)]\((/[^\s)]+)\)');
-final RegExp _markdownHttpLink = RegExp(
-  r'\[([^\]\r\n]+)]\((https?://[^\s)]+)\)',
-);
 final RegExp _remoteFileToken = RegExp(r'^[A-Za-z0-9_-]+$');
 final RegExp _percentEscapes = RegExp(r'(?:%[0-9A-Fa-f]{2})+|%');
 
@@ -38,7 +34,8 @@ class _WorkImageSyntax extends md.ImageSyntax {
       title,
       getChildren: getChildren,
     );
-    final href = image.attributes['src']!;
+    final href = remoteFileLinkForPath(destination) ?? image.attributes['src']!;
+    image.attributes['src'] = href;
     final path = remoteFilePathFromLink(href);
     if (path == null || !isPreviewableImagePath(path)) return image;
     return _ImagePreviewAnchor(image, href);
@@ -65,25 +62,50 @@ class _WorkLinkSyntax extends md.LinkSyntax {
     String destination,
     String? title, {
     required List<md.Node> Function() getChildren,
-  }) => super.createNode(
-    destination,
-    title,
-    getChildren: () {
-      final children = getChildren();
-      _unwrapImagePreviews(children);
-      return children;
-    },
-  );
+  }) {
+    var hasImage = false;
+    final link =
+        super.createNode(
+              destination,
+              title,
+              getChildren: () {
+                final children = getChildren();
+                hasImage = _unwrapImagePreviews(children);
+                return children;
+              },
+            )
+            as md.Element;
+    final href = remoteFileLinkForPath(destination) ?? link.attributes['href']!;
+    link.attributes['href'] = href;
+    if (hasImage ||
+        remoteFilePathFromLink(href) != null ||
+        link.textContent.trim() == href ||
+        !(href.startsWith('http://') || href.startsWith('https://'))) {
+      return link;
+    }
+    // Transform parsed links so Markdown examples in code remain literal and
+    // image nodes keep their own rendering and tap behavior.
+    return md.Element('span', [
+      ...link.children!,
+      md.Text('\n'),
+      md.Element.text('a', href)..attributes.addAll(link.attributes),
+    ]);
+  }
 
-  static void _unwrapImagePreviews(List<md.Node> nodes) {
+  static bool _unwrapImagePreviews(List<md.Node> nodes) {
+    var hasImage = false;
     for (var index = 0; index < nodes.length; index++) {
       final node = nodes[index];
       if (node is _ImagePreviewAnchor) {
         nodes[index] = node.image;
+        hasImage = true;
+      } else if (node is md.Element && node.tag == 'img') {
+        hasImage = true;
       } else if (node is md.Element && node.children != null) {
-        _unwrapImagePreviews(node.children!);
+        hasImage = _unwrapImagePreviews(node.children!) || hasImage;
       }
     }
+    return hasImage;
   }
 }
 
@@ -149,25 +171,6 @@ class AdjacentHttpAutolinkSyntax extends md.AutolinkExtensionSyntax {
     parser.writeText();
     return onMatch(parser, match);
   }
-}
-
-/// Rewrites absolute server paths to internal links that are decoded locally
-/// and are never sent to a browser. Labeled HTTP links keep the label as plain
-/// text and expose only their destination as a link on the next line.
-String markdownWithVisibleLinkDestinations(String markdown) {
-  final rendered = markdown.replaceAllMapped(_markdownRemoteFileLink, (match) {
-    final link = remoteFileLinkForPath(match.group(2) ?? '');
-    if (link == null) return match.group(0) ?? '';
-    return '[${match.group(1)}]($link)';
-  });
-  return rendered.replaceAllMapped(_markdownHttpLink, (match) {
-    final label = (match.group(1) ?? '').trim();
-    final url = match.group(2) ?? '';
-    if (remoteFilePathFromLink(url) != null || label == url) {
-      return match.group(0) ?? '';
-    }
-    return '$label\n[$url]($url)';
-  });
 }
 
 String? remoteFileLinkForPath(String path) {

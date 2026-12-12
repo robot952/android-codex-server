@@ -3,36 +3,60 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown/markdown.dart' as md;
 
 void main() {
+  test('keeps HTTP images intact', () {
+    final nodes = md.Document(
+      inlineSyntaxes: workMarkdownInlineSyntaxes,
+    ).parseInline('![预览](https://example.org/image.png)');
+    final image = nodes.single as md.Element;
+    expect(image.tag, 'img');
+    expect(image.attributes['src'], 'https://example.org/image.png');
+  });
+
+  test('keeps Markdown link examples inside code literal', () {
+    const example = '[文档](https://example.org/docs)';
+    final nodes = md.Document(
+      inlineSyntaxes: workMarkdownInlineSyntaxes,
+    ).parseInline('`$example`');
+    expect(nodes.single.textContent, example);
+  });
+
+  test('keeps fenced link examples literal', () {
+    const example = '[文件](/tmp/example.txt) ![图](https://example.org/a.png)';
+    final nodes = md.Document(
+      inlineSyntaxes: workMarkdownInlineSyntaxes,
+      extensionSet: md.ExtensionSet.gitHubFlavored,
+    ).parseLines(['```markdown', example, '```']);
+    final block = nodes.single as md.Element;
+    expect(block.tag, 'pre');
+    final code = block.children!.single as md.Element;
+    expect(code.tag, 'code');
+    expect(code.textContent.trimRight(), example);
+  });
+
   test('shows only HTTP destinations as links on the next line', () {
-    expect(
-      markdownWithVisibleLinkDestinations('[文档](https://example.com/docs)'),
-      '文档\n'
-      '[https://example.com/docs](https://example.com/docs)',
-    );
-    expect(
-      markdownWithVisibleLinkDestinations(
-        '[https://example.com](https://example.com)',
-      ),
-      '[https://example.com](https://example.com)',
-    );
+    final nodes = md.Document(
+      inlineSyntaxes: workMarkdownInlineSyntaxes,
+    ).parseInline('[文档](https://example.com/docs)');
+    final visible = nodes.single as md.Element;
+    expect(visible.textContent, '文档\nhttps://example.com/docs');
+    final link = visible.children!.whereType<md.Element>().single;
+    expect(link.tag, 'a');
+    expect(link.textContent, 'https://example.com/docs');
+    expect(link.attributes['href'], 'https://example.com/docs');
   });
 
   test('keeps localized text after the visible link destination', () {
     const url = 'http://192.168.8.107/agent.apk';
-    final markdown = markdownWithVisibleLinkDestinations(
-      '[内网下载]($url)：仅同一局域网可用',
-    );
-    expect(markdown, '内网下载\n[$url]($url)：仅同一局域网可用');
     final nodes = md.Document(
       inlineSyntaxes: workMarkdownInlineSyntaxes,
       extensionSet: md.ExtensionSet.gitHubFlavored,
       encodeHtml: false,
-    ).parseInline(markdown);
+    ).parseInline('[内网下载]($url)：仅同一局域网可用');
 
-    expect(nodes, hasLength(3));
-    expect(nodes.first.textContent.trim(), '内网下载');
-    expect(nodes.first, isNot(isA<md.Element>()));
-    final visibleUrl = nodes.whereType<md.Element>().single;
+    expect(nodes, hasLength(2));
+    final visible = nodes.first as md.Element;
+    expect(visible.children!.first.textContent, '内网下载\n');
+    final visibleUrl = visible.children!.whereType<md.Element>().single;
     expect(visibleUrl.textContent, url);
     expect(visibleUrl.attributes['href'], url);
     expect(nodes.last.textContent, '：仅同一局域网可用');
@@ -55,12 +79,11 @@ void main() {
 
   test('keeps URL-labelled Markdown links as one clean link', () {
     const url = 'http://frp.asdb.top:18080/agent.apk';
-    final markdown = markdownWithVisibleLinkDestinations('[$url]($url)');
     final nodes = md.Document(
       inlineSyntaxes: workMarkdownInlineSyntaxes,
       extensionSet: md.ExtensionSet.gitHubFlavored,
       encodeHtml: false,
-    ).parseInline(markdown);
+    ).parseInline('[$url]($url)');
 
     expect(nodes, hasLength(1));
     final link = nodes.single as md.Element;
@@ -75,21 +98,58 @@ void main() {
 
     expect(link, startsWith('https://codex-remote.local/remote-file/'));
     expect(remoteFilePathFromLink(link!), path);
-    expect(markdownWithVisibleLinkDestinations('[安装包]($path)'), '[安装包]($link)');
+    final node =
+        md.Document(
+              inlineSyntaxes: workMarkdownInlineSyntaxes,
+            ).parseInline('[安装包]($path)').single
+            as md.Element;
+    expect(node.tag, 'a');
+    expect(node.textContent, '安装包');
+    expect(node.attributes['href'], link);
   });
+
+  test('absolute Markdown images use the host preview link', () {
+    const path = '/mnt/data/preview.png';
+    final node =
+        md.Document(
+              inlineSyntaxes: workMarkdownInlineSyntaxes,
+            ).parseInline('![预览]($path)').single
+            as md.Element;
+    expect(node.tag, 'a');
+    expect(remoteFilePathFromLink(node.attributes['href']!), path);
+    final image = node.children!.single as md.Element;
+    expect(image.tag, 'img');
+    expect(remoteFilePathFromLink(image.attributes['src']!), path);
+  });
+
+  test(
+    'formatted labels and balanced URL parentheses keep their structure',
+    () {
+      const url = 'https://example.org/docs_(draft)';
+      final node =
+          md.Document(
+                inlineSyntaxes: workMarkdownInlineSyntaxes,
+              ).parseInline('[**文档**]($url "标题")').single
+              as md.Element;
+      final children = node.children!.whereType<md.Element>().toList();
+      expect(children.first.tag, 'strong');
+      expect(children.first.textContent, '文档');
+      expect(children.last.tag, 'a');
+      expect(children.last.textContent, url);
+      expect(children.last.attributes['href'], url);
+      expect(children.last.attributes['title'], '标题');
+    },
+  );
 
   test(
     'Codex artifact links and Markdown images resolve the same host image',
     () {
       const path = '/mnt/data/member-chat-preview/admin.png';
       const uri = 'sandbox:$path';
-      final nodes =
-          md.Document(
-            inlineSyntaxes: workMarkdownInlineSyntaxes,
-            extensionSet: md.ExtensionSet.gitHubFlavored,
-          ).parseInline(
-            markdownWithVisibleLinkDestinations('[查看原图]($uri) ![管理员端]($uri)'),
-          );
+      final nodes = md.Document(
+        inlineSyntaxes: workMarkdownInlineSyntaxes,
+        extensionSet: md.ExtensionSet.gitHubFlavored,
+      ).parseInline('[查看原图]($uri) ![管理员端]($uri)');
       final elements = nodes.whereType<md.Element>().toList();
       expect(elements.map((element) => element.tag), ['a', 'a']);
       expect(remoteFilePathFromLink(elements[0].attributes['href']!), path);
@@ -115,13 +175,7 @@ void main() {
       const preview = 'sandbox:/mnt/data/thumbnail.png';
       const target = 'https://example.org/details';
       final outer =
-          doc
-                  .parseInline(
-                    markdownWithVisibleLinkDestinations(
-                      '[**![缩略图]($preview)**]($target)',
-                    ),
-                  )
-                  .single
+          doc.parseInline('[**![缩略图]($preview)**]($target)').single
               as md.Element;
       expect(outer.attributes['href'], target);
       final strong = outer.children!.single as md.Element;

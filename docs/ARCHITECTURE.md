@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.225+357，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.226+358，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -3682,6 +3682,18 @@ request，不能只把全局 timeout 调到很大而留下 pending 请求。
   `e763073525c4724e3a2b014e058d811806737333b832e90205ac1ac5ce36ef03`，稳定证书 SHA-256 为
   `72722218709a6d7fd0e80b944903ae2961b4cfa8abe03586f602acdc1ea0f52a`。
   内网完整下载回验通过，外网 FRP 只提供地址；正式入口截图已检查，模拟器保留数据关闭，未创建发布标签。
+
+### 17.110 全项目审查与异步边界修复（2026-12-12）
+
+- 应用版本 `1.8.226+358`。更新器以任务身份约束安装回调，旧安装失败不会覆盖新下载。
+- SSH 连接和探测以连接条目身份、generation 双重校验，旧超时及已移除服务器的迟到结果不会修改新连接。
+- OpenCode 调度允许交互回复解除等待，修复审批、提问与主请求相互等待；完成事件去重，保留一次终态。
+- Claude 历史回放统一工具调用别名，工具结果可正确归并到原调用。
+- Markdown 链接解析保留多种链接语法与原始格式，复制和资源打开使用一致的链接信息。
+- 通知跳转和强制接管分别校验原导航上下文，异步返回后仅在原页面仍有效时继续导航。
+- SFTP 复制只清理本次成功创建的目标，独占创建失败时保留并发创建的文件或目录。
+- 回归覆盖更新器、SSH、桥接调度与回放、Markdown、导航竞争和 SFTP 创建/清理边界，统一发布门禁记录在
+  `.workflow-cache/audit-226-publish.log`。
 
 ## 18. 文档维护规则
 
