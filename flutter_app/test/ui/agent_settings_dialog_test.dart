@@ -1,6 +1,7 @@
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/domain/agent_provider_profile.dart';
 import 'package:codex_remote/src/ui/agent_settings_dialog.dart';
+import 'package:codex_remote/src/ui/reasoning_effort_selector.dart';
 import 'package:codex_remote/src/ui/theme.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,17 +75,10 @@ void main() {
         find.byKey(const ValueKey('agent-settings-websocket-policy')),
         findsNothing,
       );
-      final effort = tester.widget<DropdownButton<String>>(
+      final effort = tester.widget<ReasoningEffortSelector>(
         find.byKey(const ValueKey('agent-settings-reasoning-effort')),
       );
-      expect(effort.items!.map((item) => item.value), [
-        '',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
+      expect(effort.options, ['', 'low', 'medium', 'high', 'xhigh', 'max']);
       await _enterText(
         tester,
         'agent-settings-base-url',
@@ -114,44 +108,34 @@ void main() {
         'agent-settings-default-model',
         'claude-haiku-4-5',
       );
-      var effort = tester.widget<DropdownButton<String>>(
+      var effort = tester.widget<ReasoningEffortSelector>(
         find.byKey(const ValueKey('agent-settings-reasoning-effort')),
       );
       // Haiku ships without effort metadata upstream, but Claude Code accepts
       // the flag for it, so the standard 档位 和已选值 都必须保留。
       expect(effort.value, 'high');
-      expect(effort.items!.map((item) => item.value), [
-        '',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
+      expect(effort.options, ['', 'low', 'medium', 'high', 'xhigh', 'max']);
       await _enterText(
         tester,
         'agent-settings-default-model',
         'provider-custom-alias',
       );
-      effort = tester.widget<DropdownButton<String>>(
+      effort = tester.widget<ReasoningEffortSelector>(
         find.byKey(const ValueKey('agent-settings-reasoning-effort')),
       );
       // 目录里没有这个别名时不能凭空选档位，已选值也一并清掉。
       expect(effort.value, '');
-      expect(effort.items!.map((item) => item.value), ['']);
+      expect(effort.options, ['']);
       await _enterText(
         tester,
         'agent-settings-default-model',
         'claude-opus-5-5',
       );
-      effort = tester.widget<DropdownButton<String>>(
+      effort = tester.widget<ReasoningEffortSelector>(
         find.byKey(const ValueKey('agent-settings-reasoning-effort')),
       );
-      expect(effort.items!.map((item) => item.value), contains('max'));
-      expect(
-        effort.items!.map((item) => item.value),
-        isNot(contains('minimal')),
-      );
+      expect(effort.options, contains('max'));
+      expect(effort.options, isNot(contains('minimal')));
     },
   );
 

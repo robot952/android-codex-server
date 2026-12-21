@@ -217,6 +217,16 @@ void main() {
     });
   }
 
+  testWidgets('MCP calls use the four-circle integration mark', (tester) async {
+    await _mount(
+      tester,
+      entries: [_entry.copyWith(status: 'completed', toolServer: 'Windows')],
+    );
+    final mark = find.byKey(const ValueKey('mcp-integration-mark'));
+    expect(mark, findsOneWidget);
+    expect(tester.widget<CustomPaint>(mark).size, const Size.square(16));
+  });
+
   testWidgets('keeps user expansion and live status/output through rebuilds', (
     tester,
   ) async {

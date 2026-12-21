@@ -25,6 +25,7 @@ import 'model_selection_presentation.dart';
 import 'open_conversation_link.dart';
 import 'reading_anchor_sliver.dart';
 import 'request_usage_summary.dart';
+import 'reasoning_effort_selector.dart';
 import 'sub_agent_presentation.dart';
 import 'theme.dart';
 import 'work_content.dart';
@@ -1768,16 +1769,42 @@ class _ModelSelectionSheet extends ConsumerWidget {
                     ),
             ),
             if (state.activeAgent == AgentKind.codex &&
-                selected != null &&
-                efforts.contains('persistent') &&
-                efforts.length > 1)
-              _EffortPicker(
-                model: selected,
-                efforts: efforts,
-                value: state.selectedEffort,
-                onChanged: controller.selectThreadEffort,
-              )
-            else if (efforts.isNotEmpty) ...[
+                (efforts.isNotEmpty || _persistentAvailable(selected)))
+              Container(
+                decoration: const BoxDecoration(
+                  color: codexSurface,
+                  border: Border(top: BorderSide(color: codexBorder)),
+                ),
+                padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
+                child: ReasoningEffortSelector(
+                  value:
+                      state.selectedEffort ??
+                      (selected == null
+                          ? ''
+                          : _fallbackStandardEffort(selected)),
+                  options: _standardEfforts(efforts),
+                  labelBuilder: reasoningEffortDisplayLabel,
+                  headerLabel: '思考强度',
+                  modelLabel: selected == null
+                      ? null
+                      : modelSelectionLabel([selected], selected.id, null),
+                  resetValue: selected == null
+                      ? null
+                      : _fallbackStandardEffort(selected),
+                  onReset: selected == null
+                      ? null
+                      : () => controller.selectThreadEffort(
+                          _fallbackStandardEffort(selected),
+                        ),
+                  persistentAvailable:
+                      state.activeAgent == AgentKind.codex &&
+                      _persistentAvailable(selected),
+                  persistentEnabled: state.persistentMode,
+                  onPersistentChanged: controller.selectThreadPersistentMode,
+                  onChanged: controller.selectThreadEffort,
+                ),
+              ),
+            if (state.activeAgent != AgentKind.codex && efforts.isNotEmpty) ...[
               const Divider(height: 1, color: codexBorder),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 7),
@@ -4161,6 +4188,12 @@ class _ToolTimelineCardState extends State<_ToolTimelineCard> {
   Widget build(BuildContext context) {
     final entry = widget.entry;
     final status = _commandStatus(entry.status);
+    final icon = entry.toolServer.trim().isEmpty
+        ? const Icon(Icons.code, size: 17)
+        : const IconTheme(
+            data: IconThemeData(color: codexMuted),
+            child: _McpIntegrationMark(size: 17),
+          );
     return Material(
       key: ValueKey('tool-card-${entry.id}'),
       color: _workRaised,
@@ -4183,7 +4216,7 @@ class _ToolTimelineCardState extends State<_ToolTimelineCard> {
                 ),
                 child: Row(
                   children: [
-                    const Icon(Icons.code, size: 17),
+                    icon,
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
@@ -4357,11 +4390,15 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
       final elapsed = timing == null
           ? null
           : _formatTurnElapsed(timing.startedAtMillis, _nowMillis);
-      if (_isPersistentTurn(widget.state)) {
-        return _PersistentWorking(elapsed: elapsed!);
-      }
+      final persistent = _isPersistentTurn(widget.state);
       return Semantics(
-        label: elapsed == null ? '正在处理' : '正在处理，已运行 $elapsed',
+        label: elapsed == null
+            ? persistent
+                  ? '持续模式，正在处理'
+                  : '正在处理'
+            : persistent
+            ? '持续模式，正在处理，已运行 $elapsed'
+            : '正在处理，已运行 $elapsed',
         child: LayoutBuilder(
           builder: (context, constraints) => Row(
             children: [
@@ -4385,6 +4422,18 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
                   child: _ProcessingStatusText(elapsed: elapsed),
                 ),
               ),
+              if (persistent) ...[
+                const SizedBox(width: 4),
+                Tooltip(
+                  message: '持续模式',
+                  child: Icon(
+                    Icons.all_inclusive,
+                    key: const ValueKey('persistent-turn-indicator'),
+                    size: 16,
+                    color: codexMuted,
+                  ),
+                ),
+              ],
               const SizedBox(width: 8),
               Expanded(child: _usageSummary(widget.state)),
             ],
@@ -5960,7 +6009,7 @@ class _Composer extends StatelessWidget {
     final selectedModel = selectedAgentModel(state.models, state.selectedModel);
     final persistentEffortSelected =
         state.activeAgent == AgentKind.codex &&
-        state.selectedEffort == 'persistent' &&
+        state.persistentMode &&
         selectedModel?.efforts.contains('persistent') == true;
     final profile = state.profiles
         .where((candidate) => candidate.id == state.selectedProfileId)

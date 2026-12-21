@@ -308,9 +308,12 @@ void main() {
           ),
           running: true,
           activeTurnId: 'turn-1',
+          persistentMode: width == 600,
           turnTiming: TurnTiming(
             threadId: 'thread',
+            turnId: 'turn-1',
             startedAtMillis: DateTime.now().millisecondsSinceEpoch - 363000,
+            effort: width == 600 ? 'persistent' : 'high',
           ),
           timeline: List.generate(
             30,
@@ -350,6 +353,24 @@ void main() {
         tester.getCenter(find.text('正在处理')).dy,
         closeTo(tester.getCenter(find.text('6m 3s')).dy, 1),
       );
+      final persistentIndicator = find.byKey(
+        const ValueKey('persistent-turn-indicator'),
+      );
+      if (width == 600) {
+        expect(persistentIndicator, findsOneWidget);
+        final indicator = tester.widget<Icon>(persistentIndicator);
+        expect(indicator.color, codexMuted);
+        expect(
+          tester.getRect(persistentIndicator).left,
+          greaterThan(tester.getRect(find.text('6m 3s')).right),
+        );
+        expect(
+          tester.getRect(persistentIndicator).right,
+          lessThan(metrics.left),
+        );
+      } else {
+        expect(persistentIndicator, findsNothing);
+      }
       expect(find.text('174.6k').hitTestable(), findsOneWidget);
       expect(find.text('8.15s').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);

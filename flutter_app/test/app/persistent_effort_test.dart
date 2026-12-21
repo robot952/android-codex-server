@@ -19,7 +19,7 @@ class _EffortAgent extends QueueAgent {
     AgentModel(
       id: 'capable',
       defaultEffort: 'high',
-      efforts: ['high', 'persistent'],
+      efforts: ['high', 'medium', 'persistent'],
     ),
     AgentModel(id: 'legacy', defaultEffort: 'medium', efforts: ['medium']),
   ];
@@ -52,60 +52,96 @@ class _EffortAgent extends QueueAgent {
 }
 
 void main() {
-  test(
-    'persistent follows the accepted turn across selection and resume',
-    () async {
-      final agent = _EffortAgent();
-      final h = QueueHarness(clientFactory: (_) => agent);
-      addTearDown(h.close);
-      await h.open(running: false);
-      await queueWait(() => h.controller.state.models.length == 2);
-      final controller = h.controller;
-      controller.selectThreadModel('capable', effort: 'persistent');
-      expect(controller.state.selectedEffort, 'persistent');
-      await h.send('first');
-      expect(agent.efforts, ['persistent']);
-      expect(controller.state.turnTiming?.effort, 'persistent');
-      controller.selectThreadModel('legacy');
-      controller.selectThreadEffort('persistent');
-      expect(controller.state.selectedEffort, 'medium');
-      expect(controller.state.turnTiming?.effort, 'persistent');
-      await queueWait(
-        () => h.store.value.completedTurnTimings.values.any(
-          (t) => t.effort == 'persistent',
+  test('a saved thread opt-out overrides a persistent model default', () async {
+    final agent = _EffortAgent();
+    final h = QueueHarness(clientFactory: (_) => agent);
+    addTearDown(h.close);
+    final key = threadPreferenceKey(
+      h.profile.id,
+      AgentKind.codex,
+      'queue-thread',
+    );
+    h.store.value = h.store.value.copyWith(
+      profiles: [
+        h.profile.withModelSettings(
+          AgentKind.codex,
+          const AgentModelSettings(
+            preferredModel: 'capable',
+            preferredEffort: 'persistent',
+          ),
         ),
-      );
+      ],
+      threadModelPreferences: {
+        key: const ThreadModelPreference(
+          model: 'capable',
+          effort: 'high',
+          persistent: false,
+        ),
+      },
+    );
+    await h.open(running: false);
+    await queueWait(() => h.controller.state.models.length == 2);
+    expect(h.controller.state.selectedModel, 'capable');
+    expect(h.controller.state.selectedEffort, 'high');
+    expect(h.controller.state.persistentMode, isFalse);
 
-      Future<void> open(String id) async {
-        controller.openThread(agent.threads[id]!);
-        await queueWait(
-          () =>
-              controller.state.activeThread?.id == id &&
-              !controller.state.loading,
-        );
-      }
+    h.controller.setModelHidden('legacy', true);
+    expect(h.controller.state.persistentMode, isFalse);
+  });
 
-      await open('other-thread');
-      expect(controller.state.turnTiming?.effort, isNot('persistent'));
-      agent.serverStartedAt = DateTime.now().millisecondsSinceEpoch - 10000;
-      await open('queue-thread');
-      expect(
-        controller.state.turnTiming?.startedAtMillis,
-        agent.serverStartedAt,
-      );
-      expect(controller.state.turnTiming?.effort, 'persistent');
-      expect(controller.state.selectedEffort, 'medium');
-      await h.send('next');
-      agent.complete('turn-1');
+  test('persistent is independent from the selected standard effort', () async {
+    final agent = _EffortAgent();
+    final h = QueueHarness(clientFactory: (_) => agent);
+    addTearDown(h.close);
+    await h.open(running: false);
+    await queueWait(() => h.controller.state.models.length == 2);
+    final controller = h.controller;
+    controller.selectThreadModel('capable', effort: 'high');
+    controller.selectThreadPersistentMode(true);
+    expect(controller.state.selectedEffort, 'high');
+    expect(controller.state.persistentMode, isTrue);
+    await h.send('first');
+    expect(agent.efforts, ['persistent']);
+    expect(controller.state.turnTiming?.effort, 'persistent');
+    controller.selectThreadEffort('medium');
+    expect(controller.state.selectedEffort, 'medium');
+    expect(controller.state.persistentMode, isTrue);
+    expect(controller.state.turnTiming?.effort, 'persistent');
+    agent.complete('turn-1');
+    await queueWait(() => !controller.state.running);
+    await queueWait(
+      () => h.store.value.threadModelPreferences.values.any(
+        (p) => p.model == 'capable' && p.effort == 'medium' && p.persistent,
+      ),
+    );
+
+    Future<void> open(String id) async {
+      controller.openThread(agent.threads[id]!);
       await queueWait(
         () =>
-            controller.state.turnTiming?.turnId == 'turn-2' &&
-            !controller.state.messageSending,
+            controller.state.activeThread?.id == id &&
+            !controller.state.loading,
       );
-      expect(agent.efforts, ['persistent', 'medium']);
-      expect(controller.state.turnTiming?.effort, 'medium');
-    },
-  );
+    }
+
+    await open('other-thread');
+    expect(controller.state.persistentMode, isFalse);
+    controller.selectThreadModel('legacy', effort: 'medium');
+    controller.selectThreadPersistentMode(true);
+    expect(controller.state.persistentMode, isFalse);
+
+    await open('queue-thread');
+    expect(controller.state.selectedModel, 'capable');
+    expect(controller.state.persistentMode, isTrue);
+    expect(controller.state.selectedEffort, 'medium');
+    controller.selectThreadPersistentMode(false);
+    expect(controller.state.selectedEffort, 'medium');
+    expect(controller.state.persistentMode, isFalse);
+    await h.send('second');
+    await queueWait(() => agent.efforts.length == 2);
+    expect(agent.efforts, ['persistent', 'medium']);
+    expect(controller.state.turnTiming?.effort, 'medium');
+  });
 
   test(
     'queued persistent rechecks the current catalog before dispatch',
@@ -115,14 +151,15 @@ void main() {
       addTearDown(h.close);
       await h.open();
       await queueWait(() => h.controller.state.models.length == 2);
-      h.controller.selectThreadModel('capable', effort: 'persistent');
+      h.controller.selectThreadModel('capable', effort: 'high');
+      h.controller.selectThreadPersistentMode(true);
       await h.send('queued');
       expect(agent.efforts, isEmpty);
       h.controller.setModelHidden('capable', true);
       expect(h.controller.state.selectedEffort, 'medium');
       agent.complete('turn-0');
       await queueWait(() => agent.efforts.isNotEmpty);
-      expect(agent.efforts, [null]);
+      expect(agent.efforts, ['high']);
     },
   );
 
@@ -132,14 +169,16 @@ void main() {
     addTearDown(h.close);
     await h.open();
     await queueWait(() => h.controller.state.models.length == 2);
-    h.controller.selectThreadModel('capable', effort: 'persistent');
+    h.controller.selectThreadModel('capable', effort: 'high');
+    h.controller.selectThreadPersistentMode(true);
     await h.send('queued');
-    h.controller.selectThreadEffort('high');
+    h.controller.selectThreadEffort('medium');
     agent.complete('turn-0');
     await queueWait(
       () => h.controller.state.turnTiming?.effort == 'persistent',
     );
     expect(agent.efforts, ['persistent']);
-    expect(h.controller.state.selectedEffort, 'high');
+    expect(h.controller.state.selectedEffort, 'medium');
+    expect(h.controller.state.persistentMode, isTrue);
   });
 }

@@ -10,6 +10,7 @@ import '../domain/model_catalog.dart'
         effectiveReasoningEfforts;
 import '../domain/models.dart';
 import 'model_selection_presentation.dart' show selectedAgentModel;
+import 'reasoning_effort_selector.dart';
 import 'theme.dart';
 
 typedef AgentSettingsTestCallback =
@@ -1611,42 +1612,18 @@ class _ReasoningEffortSelector extends StatelessWidget {
     if (unknownCurrentValue) {
       availableOptions.add(value);
     }
-    return Container(
-      decoration: BoxDecoration(
-        color: codexSurface,
-        border: Border.all(color: codexBorder),
-        borderRadius: BorderRadius.circular(6),
-      ),
-      padding: const EdgeInsets.only(left: 12),
-      child: DropdownButtonHideUnderline(
-        child: DropdownButton<String>(
-          key: const ValueKey('agent-settings-reasoning-effort'),
-          value: value,
-          isExpanded: true,
-          borderRadius: BorderRadius.circular(6),
-          dropdownColor: codexRaised,
-          onChanged: enabled
-              ? (selected) {
-                  if (selected != null) onChanged(selected);
-                }
-              : null,
-          items: availableOptions
-              .map(
-                (effort) => DropdownMenuItem<String>(
-                  value: effort,
-                  enabled: preserveUnknownValue || options.contains(effort),
-                  child: Text(
-                    !preserveUnknownValue && !options.contains(effort)
-                        ? '服务器当前：${reasoningEffortLabel(effort)}（能力未知）'
-                        : reasoningEffortLabel(effort),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              )
-              .toList(),
-        ),
-      ),
+    return ReasoningEffortSelector(
+      key: const ValueKey('agent-settings-reasoning-effort'),
+      value: value,
+      options: availableOptions,
+      enabled: enabled,
+      headerLabel: '默认思考强度',
+      modelLabel: '新会话默认值',
+      labelBuilder: reasoningEffortLabel,
+      disabledOptions: preserveUnknownValue || !unknownCurrentValue
+          ? const <String>{}
+          : <String>{value},
+      onChanged: onChanged,
     );
   }
 }
@@ -1694,6 +1671,8 @@ const reasoningEffortOptions = <String>[
   'medium',
   'high',
   'xhigh',
+  'max',
+  'ultra',
 ];
 
 String reasoningEffortLabel(String effort) => switch (effort) {
@@ -1705,6 +1684,7 @@ String reasoningEffortLabel(String effort) => switch (effort) {
   'high' => '高',
   'xhigh' => '极高',
   'max' => '最高',
+  'ultra' => 'Ultra',
   _ => effort,
 };
 

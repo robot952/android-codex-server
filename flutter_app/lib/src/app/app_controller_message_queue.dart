@@ -216,6 +216,7 @@ extension MessageQueueController on AppController {
       AppUiState(
         selectedModel: state.selectedModel,
         selectedEffort: state.selectedEffort,
+        persistentMode: state.persistentMode,
         models: state.models,
         approvalMode: state.approvalMode,
         sandbox: state.sandbox,
@@ -638,6 +639,7 @@ extension MessageQueueController on AppController {
           settings.selectedEffort,
           settings.models,
           modelSettings,
+          settings.persistentMode,
         );
         turnId = await _agents.startTurn(
           queue.key,

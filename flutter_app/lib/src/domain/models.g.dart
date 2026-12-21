@@ -194,11 +194,16 @@ _ThreadModelPreference _$ThreadModelPreferenceFromJson(
 ) => _ThreadModelPreference(
   model: json['model'] as String? ?? '',
   effort: json['effort'] as String? ?? '',
+  persistent: json['persistent'] as bool? ?? false,
 );
 
 Map<String, dynamic> _$ThreadModelPreferenceToJson(
   _ThreadModelPreference instance,
-) => <String, dynamic>{'model': instance.model, 'effort': instance.effort};
+) => <String, dynamic>{
+  'model': instance.model,
+  'effort': instance.effort,
+  'persistent': instance.persistent,
+};
 
 _TurnTiming _$TurnTimingFromJson(Map<String, dynamic> json) => _TurnTiming(
   threadId: json['threadId'] as String,

@@ -2,6 +2,75 @@ part of 'work_screen.dart';
 
 typedef _SaveMcpImage = Future<void> Function(BuildContext, Uint8List, String);
 
+class _McpIntegrationMark extends StatelessWidget {
+  const _McpIntegrationMark({this.size = 18});
+
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => CustomPaint(
+    key: const ValueKey('mcp-integration-mark'),
+    size: Size.square(size),
+    painter: _McpIntegrationMarkPainter(
+      IconTheme.of(context).color ?? codexMuted,
+    ),
+  );
+}
+
+class _McpIntegrationMarkPainter extends CustomPainter {
+  const _McpIntegrationMarkPainter(this.color);
+
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final scale = size.width / 20;
+    final stroke = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8 * scale;
+    final nodes = <Offset>[
+      Offset(5.5 * scale, 5.5 * scale),
+      Offset(14.5 * scale, 5.5 * scale),
+      Offset(5.5 * scale, 14.5 * scale),
+      Offset(14.5 * scale, 14.5 * scale),
+    ];
+    for (final node in nodes) {
+      canvas.drawCircle(node, 3.1 * scale, stroke);
+    }
+    final links = Paint()
+      ..color = color.withValues(alpha: 0.78)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.45 * scale
+      ..strokeCap = StrokeCap.round;
+    canvas
+      ..drawLine(
+        Offset(8.8 * scale, 5.5 * scale),
+        Offset(11.2 * scale, 5.5 * scale),
+        links,
+      )
+      ..drawLine(
+        Offset(8.8 * scale, 14.5 * scale),
+        Offset(11.2 * scale, 14.5 * scale),
+        links,
+      )
+      ..drawLine(
+        Offset(5.5 * scale, 8.8 * scale),
+        Offset(5.5 * scale, 11.2 * scale),
+        links,
+      )
+      ..drawLine(
+        Offset(14.5 * scale, 8.8 * scale),
+        Offset(14.5 * scale, 11.2 * scale),
+        links,
+      );
+  }
+
+  @override
+  bool shouldRepaint(_McpIntegrationMarkPainter oldDelegate) =>
+      oldDelegate.color != color;
+}
+
 String _integrationLabel(String server) {
   final name = server.trim().replaceFirst(
     RegExp(r'[ _-]+mcp$', caseSensitive: false),
@@ -51,7 +120,7 @@ class _McpTimelineGroupState extends State<_McpTimelineGroup> {
       children: [
         _CommandDisclosureRow(
           label: label,
-          icon: Icons.hub_outlined,
+          icon: const _McpIntegrationMark(size: 16),
           status:
               failure ??
               (single && !running
@@ -82,7 +151,7 @@ class _McpTimelineGroupState extends State<_McpTimelineGroup> {
                       if (!single)
                         _CommandDisclosureRow(
                           label: entry.title,
-                          icon: Icons.hub_outlined,
+                          icon: const _McpIntegrationMark(size: 14),
                           running: _commandIsRunning(entry),
                           status: _terminalCommandStatus(entry.status),
                           expanded: _expanded.contains(entry.id),

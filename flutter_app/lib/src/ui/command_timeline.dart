@@ -79,7 +79,7 @@ class _CommandTimelineGroupState extends State<_CommandTimelineGroup> {
       children: [
         _CommandDisclosureRow(
           label: _commandLabel(entry),
-          icon: _activityIcon(entry.commandAction),
+          icon: Icon(_activityIcon(entry.commandAction)),
           status: status?.color == codexGreen ? null : status,
           running: _commandIsRunning(entry),
           expanded: expanded,
@@ -237,7 +237,7 @@ class _CommandDisclosureRow extends StatelessWidget {
   });
 
   final String label;
-  final IconData icon;
+  final Widget icon;
   final _CommandStatus? status;
   final bool running;
   final bool expanded;
@@ -266,7 +266,10 @@ class _CommandDisclosureRow extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 4),
               child: Row(
                 children: [
-                  Icon(icon, size: 14, color: codexMuted),
+                  IconTheme(
+                    data: const IconThemeData(size: 14, color: codexMuted),
+                    child: icon,
+                  ),
                   const SizedBox(width: 6),
                   Flexible(
                     flex: 4,

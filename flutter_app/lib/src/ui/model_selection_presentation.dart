@@ -39,6 +39,7 @@ String reasoningEffortDisplayLabel(String effort) => switch (effort.trim()) {
   'high' => '高',
   'xhigh' => '极高',
   'max' => '最高',
+  'ultra' => 'Ultra',
   final value => value,
 };
 
