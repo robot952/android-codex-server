@@ -79,6 +79,32 @@ Finder _card(String id) => find.byKey(ValueKey('tool-card-$id'));
 Finder _header(String id) =>
     find.descendant(of: _card(id), matching: find.byType(InkWell)).first;
 
+void _expectMcpMark(WidgetTester tester, Finder mark, double side) {
+  expect(tester.getSize(mark), Size.square(side));
+  expect(mark, paintsExactlyCountTimes(#drawLine, 1));
+  expect(mark, paintsExactlyCountTimes(#drawCircle, 4));
+  final scale = side / 16;
+  final pattern = paints
+    ..rrect(color: const Color(0xFF1F1F1F), style: PaintingStyle.fill)
+    ..line(
+      p1: const Offset(6.1, 9.9) * scale,
+      p2: const Offset(9.9, 6.1) * scale,
+      color: codexMuted,
+    );
+  for (final y in [4.6, 11.4]) {
+    for (final x in [4.6, 11.4]) {
+      pattern.circle(
+        x: x * scale,
+        y: y * scale,
+        radius: 2.1 * scale,
+        color: codexMuted,
+        style: PaintingStyle.stroke,
+      );
+    }
+  }
+  expect(mark, pattern);
+}
+
 Future<_ToolCardController> _mount(
   WidgetTester tester, {
   List<TimelineEntry> entries = const [_entry],
@@ -217,15 +243,40 @@ void main() {
     });
   }
 
-  testWidgets('MCP calls use the four-circle integration mark', (tester) async {
+  testWidgets('MCP calls link only the lower-left and upper-right rings', (
+    tester,
+  ) async {
     await _mount(
       tester,
       entries: [_entry.copyWith(status: 'completed', toolServer: 'Windows')],
     );
     final mark = find.byKey(const ValueKey('mcp-integration-mark'));
     expect(mark, findsOneWidget);
-    expect(tester.widget<CustomPaint>(mark).size, const Size.square(16));
+    _expectMcpMark(tester, mark, 16);
   });
+
+  testWidgets(
+    'grouped MCP calls show the same mark in the header and each child',
+    (tester) async {
+      final first = _entry.copyWith(
+        title: 'Scroll',
+        status: 'completed',
+        toolServer: 'Windows',
+      );
+      final second = first.copyWith(id: 'mcp-2', title: 'Screenshot');
+      await _mount(tester, entries: [first, second]);
+      final mark = find.byKey(const ValueKey('mcp-integration-mark'));
+      expect(mark, findsOneWidget);
+      _expectMcpMark(tester, mark, 16);
+      await tester.tap(find.text('已使用 Windows MCP 集成'));
+      await tester.pumpAndSettle();
+      expect(mark, findsNWidgets(3));
+      for (final entry in [first, second]) {
+        final child = find.byKey(ValueKey('mcp-call-${entry.id}'));
+        _expectMcpMark(tester, find.descendant(of: child, matching: mark), 14);
+      }
+    },
+  );
 
   testWidgets('keeps user expansion and live status/output through rebuilds', (
     tester,

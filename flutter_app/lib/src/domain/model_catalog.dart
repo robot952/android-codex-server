@@ -131,43 +131,6 @@ String? codexEffortForModel(
   return null;
 }
 
-bool codexModelSupportsPersistent(List<AgentModel> models, String? modelId) {
-  final id = modelId?.trim() ?? '';
-  if (id.isEmpty) return false;
-  for (final model in models) {
-    if (model.id.trim() == id || _agentModelIdentity(model) == id) {
-      return model.efforts.contains('persistent');
-    }
-  }
-  return false;
-}
-
-/// Keep a regular effort selection separate from the persistent-mode flag.
-/// Old profiles stored `persistent` in the effort slot, so convert that value
-/// to the model's ordinary default when it is available.
-String codexStandardEffortForModel(
-  List<AgentModel> models,
-  String? modelId,
-  String? requested,
-) {
-  final effort = requested?.trim() ?? '';
-  if (effort.isNotEmpty && effort.toLowerCase() != 'persistent') return effort;
-  final id = modelId?.trim() ?? '';
-  for (final model in models) {
-    if (model.id.trim() != id && _agentModelIdentity(model) != id) continue;
-    final preferred = model.defaultEffort.trim();
-    if (preferred.isNotEmpty && preferred.toLowerCase() != 'persistent') {
-      return preferred;
-    }
-    final ordinary = model.efforts
-        .where((candidate) => candidate.toLowerCase() != 'persistent')
-        .toList(growable: false);
-    if (ordinary.contains('medium')) return 'medium';
-    return ordinary.firstOrNull ?? '';
-  }
-  return '';
-}
-
 bool isValidCustomModelDisplayName(String value) {
   final displayName = value.trim();
   return displayName.length <= maxCustomModelNameChars &&

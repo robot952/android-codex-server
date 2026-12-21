@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.226+358，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.232+364，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -567,7 +567,13 @@ Work 页面由 Codex、OpenCode 和 Claude Code 共用，具体操作由当前 `
   `profileId + AgentKind + threadId` 分桶，迟到的其他会话请求不会覆盖当前面板，旧适配器缺少
   `threadId` 时仅使用 lane 级兼容回退；
 - 模型面板按 `model.model` 发送真实 wire 名称，并兼容用 catalog `id` 恢复选中项；选择模型后面板保持
-  打开，当前模型声明 efforts 且 Agent 支持时显示独立思考强度 chips。模型和 effort 写入持久化的
+  打开。会话和设置页共用思考强度滑条，点按可选档，只有白色滑块内可以开始拖动，松开吸附并提交一次。
+  普通档为蓝色，Ultra 为蓝紫渐变。仅在 Codex 当前模型明确声明 `persistent` 时显示独立 ∞ 按钮。
+  点按后滑条与按钮合成深紫色条，气泡在条内独立往返，只重绘气泡层，系统关闭动画时静止。
+  同一面板再次点按恢复之前的强度，重新打开面板后再退出则回到模型默认普通档。
+  持续与普通档共用 `selectedEffort`，旧偏好 `persistent: true` 在读取时迁移为 `effort: "persistent"`。
+  新回合只传一个 effort，排队时记录选择，派发时再次检查模型支持。运行计时旁的淡紫 ∞ 取自已接受回合的
+  `TurnTiming.effort`，不跟随下一条消息的选档变化。模型和 effort 写入持久化的
   thread preference；模型管理页支持新增、编辑、删除自定义模型，以及隐藏/恢复远端模型。目录按
   profile + Agent 合并远端模型与本地定义，恢复仍标记为 custom 的远端条目以便继续编辑。草稿按同一
   复合键 260 ms 防抖保存并在离开或父子会话切换前 flush；

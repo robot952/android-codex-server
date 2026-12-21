@@ -205,11 +205,13 @@ abstract class ThreadModelPreference with _$ThreadModelPreference {
   const factory ThreadModelPreference({
     @Default('') String model,
     @Default('') String effort,
-    @Default(false) bool persistent,
   }) = _ThreadModelPreference;
 
+  // Older versions stored a separate switch that overrode the displayed effort.
   factory ThreadModelPreference.fromJson(Map<String, Object?> json) =>
-      _$ThreadModelPreferenceFromJson(json);
+      _$ThreadModelPreferenceFromJson(
+        json['persistent'] == true ? {...json, 'effort': 'persistent'} : json,
+      );
 }
 
 @freezed
@@ -881,7 +883,6 @@ abstract class AppUiState with _$AppUiState {
     String? apiModelOptionsError,
     String? selectedModel,
     String? selectedEffort,
-    @Default(false) bool persistentMode,
     @Default(ApprovalMode.requestApproval) ApprovalMode approvalMode,
     @Default(SandboxChoice.workspaceWrite) SandboxChoice sandbox,
     @Default(false) bool workspacePickerVisible,

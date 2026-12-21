@@ -13,9 +13,6 @@ bool _isPersistentTurn(AppUiState state) {
       (state.activeTurnId == null || state.activeTurnId == timing.turnId);
 }
 
-bool _persistentAvailable(AgentModel? model) =>
-    model?.efforts.contains('persistent') == true;
-
 List<String> _standardEfforts(List<String> efforts) =>
     efforts.where((effort) => effort != 'persistent').toList(growable: false);
 

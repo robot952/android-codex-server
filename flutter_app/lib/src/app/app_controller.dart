@@ -4586,7 +4586,6 @@ class AppController extends StateNotifier<AppUiState> {
         ? null
         : modelSettings.preferredModel.trim();
     final selectedEffort = state.selectedEffort;
-    final persistentMode = state.persistentMode;
     final selectedModels = state.models;
     // 子 Agent 模型只取设置页全局默认值；会话级覆盖已移除，空值表示
     // 跟随主模型，由 bridge 转成 CLI 自己的 "inherit"。
@@ -4721,7 +4720,6 @@ class AppController extends StateNotifier<AppUiState> {
           selectedEffort,
           selectedModels,
           modelSettings,
-          persistentMode,
         );
         turnId = await _agents.startTurn(
           key,
@@ -5718,30 +5716,24 @@ class AppController extends StateNotifier<AppUiState> {
     });
   }
 
-  String? _preferredEffortForModel(
-    AgentKind agent,
-    String? model,
-    AgentModelSettings? defaults,
-  ) {
-    final preferred = defaults?.preferredEffort.trim() ?? '';
-    if (preferred.isEmpty) return null;
-    if (agent == AgentKind.codex && preferred.toLowerCase() == 'persistent') {
-      return null;
-    }
-    return preferred;
-  }
-
   String? _effortForNewTurn(
     AgentConnectionKey key,
     String? model,
     String? selectedEffort,
     List<AgentModel> selectedModels,
     AgentModelSettings defaults,
-    bool persistentMode,
   ) {
-    final requested = selectedEffort?.trim().isNotEmpty == true
-        ? selectedEffort
-        : _preferredEffortForModel(key.agent, model, defaults);
+    var requested = selectedEffort;
+    if (requested?.trim().isNotEmpty != true) {
+      final preferred = defaults.preferredEffort.trim();
+      // 持续模式只在打开会话或加载目录时解析。派发时不能用全局默认
+      // 覆盖用户已关闭的选择，或改变排队时尚未确认的档位。
+      if (key.agent == AgentKind.codex &&
+          preferred.toLowerCase() == 'persistent') {
+        return null;
+      }
+      requested = preferred.isEmpty ? null : preferred;
+    }
     if (key.agent == AgentKind.claudeCode) {
       return resolveModelSelection(
         selectedModels,
@@ -5755,20 +5747,7 @@ class AppController extends StateNotifier<AppUiState> {
     final catalog =
         state.agentModelLists[key] ??
         (_isActiveKey(key) ? state.models : const <AgentModel>[]);
-    final currentCatalog = catalog.isEmpty ? selectedModels : catalog;
-    final persistentRequested =
-        persistentMode || requested?.toLowerCase() == 'persistent';
-    if (persistentRequested &&
-        codexModelSupportsPersistent(currentCatalog, model)) {
-      return 'persistent';
-    }
-    if (requested?.isNotEmpty != true) return null;
-    final regularEffort = codexStandardEffortForModel(
-      currentCatalog,
-      model,
-      requested,
-    );
-    return regularEffort.isEmpty ? null : regularEffort;
+    return codexEffortForModel(catalog, model, requested);
   }
 
   TurnTiming _acceptedTiming(
@@ -5816,19 +5795,15 @@ class AppController extends StateNotifier<AppUiState> {
       state = state.copyWith(error: _message(error, '模型格式错误'));
       return;
     }
-    final requestedEffort = effort?.trim() ?? state.selectedEffort ?? '';
-    var normalizedEffort = requestedEffort;
-    var persistentMode =
-        state.persistentMode || requestedEffort.toLowerCase() == 'persistent';
+    var normalizedEffort = effort?.trim() ?? state.selectedEffort ?? '';
     if (state.activeAgent == AgentKind.codex) {
-      normalizedEffort = codexStandardEffortForModel(
-        state.models,
-        normalizedModel,
-        normalizedEffort,
-      );
-      persistentMode =
-          persistentMode &&
-          codexModelSupportsPersistent(state.models, normalizedModel);
+      normalizedEffort =
+          codexEffortForModel(
+            state.models,
+            normalizedModel,
+            normalizedEffort,
+          ) ??
+          '';
     }
     if (state.activeAgent == AgentKind.claudeCode) {
       try {
@@ -5849,7 +5824,6 @@ class AppController extends StateNotifier<AppUiState> {
     state = state.copyWith(
       selectedModel: normalizedModel,
       selectedEffort: normalizedEffort.isEmpty ? null : normalizedEffort,
-      persistentMode: persistentMode,
     );
     final key = threadPreferenceKey(profileId, state.activeAgent, threadId);
     unawaited(
@@ -5860,7 +5834,6 @@ class AppController extends StateNotifier<AppUiState> {
             key: ThreadModelPreference(
               model: normalizedModel,
               effort: normalizedEffort,
-              persistent: persistentMode,
             ),
           },
         ),
@@ -5873,46 +5846,6 @@ class AppController extends StateNotifier<AppUiState> {
     final model = state.selectedModel;
     if (model == null || model.trim().isEmpty) return;
     selectThreadModel(model, effort: effort);
-  }
-
-  void selectThreadPersistentMode(bool enabled) {
-    if (state.isThreadReadOnly || state.activeAgent != AgentKind.codex) return;
-    final model = state.selectedModel;
-    final profileId = state.selectedProfileId;
-    final threadId = state.activeThread?.id;
-    if (model == null || profileId == null || threadId == null) return;
-    if (enabled && !codexModelSupportsPersistent(state.models, model)) return;
-    if (state.persistentMode == enabled) return;
-    final effort = codexStandardEffortForModel(
-      state.models,
-      model,
-      state.selectedEffort ??
-          state.models
-              .firstWhereOrNull(
-                (candidate) =>
-                    candidate.id == model || candidate.model == model,
-              )
-              ?.defaultEffort,
-    );
-    state = state.copyWith(
-      persistentMode: enabled,
-      selectedEffort: effort.isEmpty ? null : effort,
-    );
-    final key = threadPreferenceKey(profileId, state.activeAgent, threadId);
-    unawaited(
-      _persist(
-        (stored) => stored.copyWith(
-          threadModelPreferences: {
-            ...stored.threadModelPreferences,
-            key: ThreadModelPreference(
-              model: model,
-              effort: effort,
-              persistent: enabled,
-            ),
-          },
-        ),
-      ),
-    );
   }
 
   void _showThreadSnapshot(
@@ -5988,14 +5921,13 @@ class AppController extends StateNotifier<AppUiState> {
     final configuredModel = preference?.model.isNotEmpty == true
         ? preference!.model
         : defaults?.preferredModel ?? '';
-    final hasMatchingThreadPreference = preference?.model == configuredModel;
     final configuredEffort =
         preference != null &&
             (key.agent == AgentKind.claudeCode ||
                 preference.effort.isNotEmpty ||
-                hasMatchingThreadPreference)
+                preference.model == configuredModel)
         ? preference.effort
-        : _preferredEffortForModel(key.agent, configuredModel, defaults) ?? '';
+        : defaults?.preferredEffort ?? '';
     final resolvedModel = resolveModelSelection(
       state.models,
       configuredModel,
@@ -6012,34 +5944,9 @@ class AppController extends StateNotifier<AppUiState> {
         : sameInitialThread && initialSnapshot!.selectedEffort != null
         ? initialSnapshot.selectedEffort
         : resolvedModel.effort;
-    final requestedPersistentMode = sameVisibleThread
-        ? state.persistentMode
-        : sameInitialThread
-        ? initialSnapshot!.persistentMode
-        : hasMatchingThreadPreference
-        ? preference!.persistent ||
-              preference.effort.toLowerCase() == 'persistent'
-        : defaults?.preferredEffort.toLowerCase() == 'persistent' &&
-              defaults?.preferredModel.trim() == configuredModel;
-    final legacyPersistentEffort =
-        candidateEffort?.trim().toLowerCase() == 'persistent';
-    final normalizedEffort = key.agent == AgentKind.codex
-        ? codexStandardEffortForModel(
-            state.models,
-            selectedModel,
-            candidateEffort,
-          )
+    final selectedEffort = key.agent == AgentKind.codex
+        ? codexEffortForModel(state.models, selectedModel, candidateEffort)
         : candidateEffort;
-    final selectedEffort = normalizedEffort?.isEmpty == true
-        ? null
-        : normalizedEffort;
-    final persistentRequested =
-        requestedPersistentMode || legacyPersistentEffort;
-    final persistentMode =
-        key.agent == AgentKind.codex &&
-        persistentRequested &&
-        (state.models.isEmpty ||
-            codexModelSupportsPersistent(state.models, selectedModel));
     final threadHasActiveTurn =
         snapshot.thread.activeTurnId?.trim().isNotEmpty == true;
     final threadStatusRunning = _threadStatusIndicatesRunning(
@@ -6167,7 +6074,6 @@ class AppController extends StateNotifier<AppUiState> {
       attachmentUploading: false,
       selectedModel: selectedModel,
       selectedEffort: selectedEffort,
-      persistentMode: persistentMode,
       approvalQueue: approvalQueue,
       approval: approvalQueue.firstOrNull,
       error: null,
@@ -7416,57 +7322,13 @@ class AppController extends StateNotifier<AppUiState> {
             key.agent,
             thread.id,
           )];
-      if (saved?.model == model && saved!.effort.isNotEmpty) {
-        return _nullableStandardEffort(
-          codexStandardEffortForModel(models, model, saved.effort),
-        );
-      }
-      if (defaults.preferredModel.trim() == model &&
-          defaults.preferredEffort.trim().isNotEmpty &&
-          defaults.preferredEffort.toLowerCase() != 'persistent') {
-        return defaults.preferredEffort.trim();
-      }
-      return null;
-    }
-    if (selected == null) return null;
-    return _nullableStandardEffort(
-      codexStandardEffortForModel(models, model, selected),
-    );
-  }
-
-  String? _nullableStandardEffort(String effort) =>
-      effort.isEmpty ? null : effort;
-
-  bool _persistentModeAfterCatalogChange(
-    AgentConnectionKey key,
-    List<AgentModel> models,
-    AgentModelSettings defaults,
-  ) {
-    if (key.agent != AgentKind.codex || !_isActiveKey(key)) return false;
-    final model = state.selectedModel;
-    final thread = state.activeThread;
-    if (model == null) return false;
-    var requested = state.persistentMode;
-    var hasMatchingThreadPreference = false;
-    if (thread != null) {
-      final saved =
-          _stored.threadModelPreferences[threadPreferenceKey(
-            key.profileId,
-            key.agent,
-            thread.id,
-          )];
-      if (saved?.model == model) {
-        hasMatchingThreadPreference = true;
-        requested =
-            saved!.persistent || saved.effort.toLowerCase() == 'persistent';
+      if ((saved?.model ?? defaults.preferredModel) == model &&
+          (saved?.effort ?? defaults.preferredEffort).trim().toLowerCase() ==
+              'persistent') {
+        return codexEffortForModel(models, model, 'persistent');
       }
     }
-    if (!hasMatchingThreadPreference &&
-        defaults.preferredModel.trim() == model &&
-        defaults.preferredEffort.toLowerCase() == 'persistent') {
-      requested = true;
-    }
-    return requested && codexModelSupportsPersistent(models, model);
+    return codexEffortForModel(models, model, selected);
   }
 
   Future<void> _loadLaneModels(AgentConnectionKey key) {
@@ -7514,11 +7376,6 @@ class AppController extends StateNotifier<AppUiState> {
               }),
               models: _isActiveKey(key) ? models : state.models,
               selectedEffort: _effortAfterCatalogChange(key, models, settings),
-              persistentMode: _persistentModeAfterCatalogChange(
-                key,
-                models,
-                settings,
-              ),
             );
             _scheduleCustomModelSync(key.profileId, key.agent, immediate: true);
             timing.finish(count: models.length);
@@ -9265,9 +9122,6 @@ class AppController extends StateNotifier<AppUiState> {
       selectedEffort: active && !selectedIsAvailable
           ? fallback.effort
           : _effortAfterCatalogChange(key, catalog, updatedSettings),
-      persistentMode: active && !selectedIsAvailable
-          ? false
-          : _persistentModeAfterCatalogChange(key, catalog, updatedSettings),
       error: null,
     );
     _connections.registerProfile(updatedProfile);
@@ -9603,7 +9457,6 @@ class _SessionSnapshot {
     required this.models,
     required this.selectedModel,
     required this.selectedEffort,
-    required this.persistentMode,
     required this.activeThread,
     required this.activeAgentName,
     required this.activeGoal,
@@ -9634,7 +9487,6 @@ class _SessionSnapshot {
   final List<AgentModel> models;
   final String? selectedModel;
   final String? selectedEffort;
-  final bool persistentMode;
   final AgentThread? activeThread;
   final String? activeAgentName;
   final ThreadGoal? activeGoal;
@@ -9667,7 +9519,6 @@ class _SessionSnapshot {
       models: state.models,
       selectedModel: state.selectedModel,
       selectedEffort: state.selectedEffort,
-      persistentMode: state.persistentMode,
       activeThread: state.activeThread,
       activeAgentName: state.activeAgentName,
       activeGoal: state.activeGoal,

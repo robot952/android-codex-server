@@ -1674,6 +1674,12 @@ class _ModelSelectionSheet extends ConsumerWidget {
     final efforts = state.activeAgentCapabilities.reasoningEffort
         ? effectiveReasoningEfforts(selected, state.activeAgent)
         : const <String>[];
+    final persistentAvailable =
+        state.activeAgent == AgentKind.codex && efforts.contains('persistent');
+    final standardEfforts = _standardEfforts(efforts);
+    final resetEffort = selected == null || standardEfforts.isEmpty
+        ? null
+        : _fallbackStandardEffort(selected);
     final maximumHeight = MediaQuery.sizeOf(context).height * 0.72;
     return SafeArea(
       child: SizedBox(
@@ -1768,9 +1774,7 @@ class _ModelSelectionSheet extends ConsumerWidget {
                       },
                     ),
             ),
-            if (efforts.isNotEmpty ||
-                (state.activeAgent == AgentKind.codex &&
-                    _persistentAvailable(selected)))
+            if (standardEfforts.isNotEmpty || persistentAvailable)
               Container(
                 decoration: const BoxDecoration(
                   color: codexSurface,
@@ -1778,30 +1782,24 @@ class _ModelSelectionSheet extends ConsumerWidget {
                 ),
                 padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
                 child: ReasoningEffortSelector(
+                  key: ValueKey(state.selectedModel),
                   value:
                       state.selectedEffort ??
-                      (selected == null || state.activeAgent != AgentKind.codex
-                          ? ''
-                          : _fallbackStandardEffort(selected)),
-                  options: _standardEfforts(efforts),
+                      (state.activeAgent == AgentKind.codex
+                          ? resetEffort
+                          : null) ??
+                      '',
+                  options: standardEfforts,
                   labelBuilder: reasoningEffortDisplayLabel,
                   headerLabel: '思考强度',
                   modelLabel: selected == null
                       ? null
                       : modelSelectionLabel([selected], selected.id, null),
-                  resetValue: selected == null
+                  resetValue: resetEffort,
+                  onReset: resetEffort == null
                       ? null
-                      : _fallbackStandardEffort(selected),
-                  onReset: selected == null
-                      ? null
-                      : () => controller.selectThreadEffort(
-                          _fallbackStandardEffort(selected),
-                        ),
-                  persistentAvailable:
-                      state.activeAgent == AgentKind.codex &&
-                      _persistentAvailable(selected),
-                  persistentEnabled: state.persistentMode,
-                  onPersistentChanged: controller.selectThreadPersistentMode,
+                      : () => controller.selectThreadEffort(resetEffort),
+                  persistentAvailable: persistentAvailable,
                   onChanged: controller.selectThreadEffort,
                 ),
               ),
@@ -4401,7 +4399,7 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
                     Icons.all_inclusive,
                     key: const ValueKey('persistent-turn-indicator'),
                     size: 16,
-                    color: codexMuted,
+                    color: _persistentAccent,
                   ),
                 ),
               ],
@@ -5980,7 +5978,7 @@ class _Composer extends StatelessWidget {
     final selectedModel = selectedAgentModel(state.models, state.selectedModel);
     final persistentEffortSelected =
         state.activeAgent == AgentKind.codex &&
-        state.persistentMode &&
+        state.selectedEffort == 'persistent' &&
         selectedModel?.efforts.contains('persistent') == true;
     final profile = state.profiles
         .where((candidate) => candidate.id == state.selectedProfileId)

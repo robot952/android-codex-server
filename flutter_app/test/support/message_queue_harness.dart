@@ -208,6 +208,7 @@ class QueueHarness {
   QueueHarness({
     AgentKind kind = AgentKind.codex,
     QueueAgent Function(AgentKind)? clientFactory,
+    StoredProfiles Function(StoredProfiles)? initialSettings,
   }) : profile = ServerProfile(
          id: 'queue-profile',
          name: 'Queue fixture',
@@ -218,6 +219,7 @@ class QueueHarness {
          activeAgent: kind,
        ) {
     store = QueueStore(profile);
+    if (initialSettings != null) store.value = initialSettings(store.value);
     hosts = ServerConnectionManager(clientFactory: () => host);
     agents = AgentConnectionManager(
       hosts,

@@ -24,46 +24,29 @@ class _McpIntegrationMarkPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    final scale = size.width / 20;
+    final scale = size.width / 16;
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(2 * scale)),
+      Paint()..color = _workSurface,
+    );
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.8 * scale;
-    final nodes = <Offset>[
-      Offset(5.5 * scale, 5.5 * scale),
-      Offset(14.5 * scale, 5.5 * scale),
-      Offset(5.5 * scale, 14.5 * scale),
-      Offset(14.5 * scale, 14.5 * scale),
-    ];
-    for (final node in nodes) {
-      canvas.drawCircle(node, 3.1 * scale, stroke);
+      ..strokeWidth = 1.15 * scale;
+    // End the diagonal on the two rims, leaving the ring interiors clear.
+    canvas.drawLine(
+      const Offset(6.1, 9.9) * scale,
+      const Offset(9.9, 6.1) * scale,
+      stroke,
+    );
+    for (final center in const [
+      Offset(4.6, 4.6),
+      Offset(11.4, 4.6),
+      Offset(4.6, 11.4),
+      Offset(11.4, 11.4),
+    ]) {
+      canvas.drawCircle(center * scale, 2.1 * scale, stroke);
     }
-    final links = Paint()
-      ..color = color.withValues(alpha: 0.78)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.45 * scale
-      ..strokeCap = StrokeCap.round;
-    canvas
-      ..drawLine(
-        Offset(8.8 * scale, 5.5 * scale),
-        Offset(11.2 * scale, 5.5 * scale),
-        links,
-      )
-      ..drawLine(
-        Offset(8.8 * scale, 14.5 * scale),
-        Offset(11.2 * scale, 14.5 * scale),
-        links,
-      )
-      ..drawLine(
-        Offset(5.5 * scale, 8.8 * scale),
-        Offset(5.5 * scale, 11.2 * scale),
-        links,
-      )
-      ..drawLine(
-        Offset(14.5 * scale, 8.8 * scale),
-        Offset(14.5 * scale, 11.2 * scale),
-        links,
-      );
   }
 
   @override

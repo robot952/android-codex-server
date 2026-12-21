@@ -308,7 +308,8 @@ void main() {
           ),
           running: true,
           activeTurnId: 'turn-1',
-          persistentMode: width == 600,
+          // Picking the next effort must not relabel an accepted turn.
+          selectedEffort: width == 600 ? 'low' : 'persistent',
           turnTiming: TurnTiming(
             threadId: 'thread',
             turnId: 'turn-1',
@@ -359,7 +360,7 @@ void main() {
       if (width == 600) {
         expect(persistentIndicator, findsOneWidget);
         final indicator = tester.widget<Icon>(persistentIndicator);
-        expect(indicator.color, codexMuted);
+        expect(indicator.color, const Color(0xFFDCC3FF));
         expect(
           tester.getRect(persistentIndicator).left,
           greaterThan(tester.getRect(find.text('6m 3s')).right),
@@ -1905,6 +1906,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.textContaining('上下文上限未知'), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('model sheet and composer show only the selected effort', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 820);
+    addTearDown(tester.view.reset);
+    final manager = ServerConnectionManager();
+    final controller = _LayoutController(_MemoryStore(), manager);
+    addTearDown(manager.close);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [appControllerProvider.overrideWith((ref) => controller)],
+        child: MaterialApp(theme: buildCodexTheme(), home: const WorkScreen()),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    controller.showState(
+      const AppUiState(
+        screen: AppScreen.work,
+        selectedProfileId: 'server',
+        activeThread: AgentThread(id: 't', title: '档位'),
+        activeAgentCapabilities: AgentCapabilities.codex,
+        models: [
+          AgentModel(
+            id: 'capable',
+            displayName: 'GPT-6.3-Astra',
+            defaultEffort: 'high',
+            efforts: ['low', 'high', 'ultra', 'persistent'],
+          ),
+          AgentModel(
+            id: 'ordinary',
+            displayName: 'Legacy',
+            defaultEffort: 'low',
+            efforts: ['low', 'high'],
+          ),
+        ],
+        selectedModel: 'capable',
+        selectedEffort: 'low',
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('6.3-Astra 低'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('composer-model-button')));
+    await tester.pumpAndSettle();
+    final button = find.byKey(const ValueKey('persistent-mode-toggle'));
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(controller.state.selectedEffort, 'persistent');
+    expect(find.text('6.3-Astra 持续'), findsOneWidget);
+    expect(find.text('6.3-Astra 低'), findsNothing);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    expect(controller.state.selectedEffort, 'low');
+    await tester.tap(find.text('Ultra'));
+    await tester.pumpAndSettle();
+    expect(find.text('6.3-Astra Ultra'), findsOneWidget);
+    await tester.tap(button);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.tap(find.text('Legacy'));
+    await tester.pumpAndSettle();
+    expect(button, findsNothing);
+    expect(controller.state.selectedEffort, 'low');
+    expect(find.text('Legacy 低'), findsOneWidget);
   });
 
   testWidgets(
