@@ -83,7 +83,7 @@ void main({bool device = false}) {
       await tester.tap(mainModel('Claude Opus 5.5'));
       await _pump(tester);
       expect(h.controller.state.selectedModel, 'claude-opus-5-5');
-      await tester.tap(find.widgetWithText(FilterChip, '高'));
+      await tester.tap(find.text('高'));
       await _pump(tester);
       expect(h.controller.state.selectedEffort, 'high');
       // A model without effort metadata must not retain the previous model's
@@ -93,12 +93,12 @@ void main({bool device = false}) {
       await _pump(tester);
       expect(h.controller.state.selectedEffort, isNull);
       expect(find.text('思考强度'), findsOneWidget);
-      await tester.tap(find.widgetWithText(FilterChip, '低'));
+      await tester.tap(find.text('低'));
       await _pump(tester);
       expect(h.controller.state.selectedEffort, 'low');
       await tester.tap(mainModel('Claude Opus 5.5'));
       await _pump(tester);
-      await tester.tap(find.widgetWithText(FilterChip, '高'));
+      await tester.tap(find.text('高'));
       await _pump(tester);
       Navigator.of(tester.element(mainModel('Claude Opus 5.5'))).pop();
       await _pump(tester);
@@ -190,10 +190,7 @@ void main({bool device = false}) {
       expect(h.controller.state.running, isFalse);
       // A finished turn keeps its completion footer, exactly as the Codex lane
       // shows one: elapsed time plus the wall-clock moment it finished.
-      expect(
-        find.byKey(const ValueKey('turn-timing-footer')),
-        findsWidgets,
-      );
+      expect(find.byKey(const ValueKey('turn-timing-footer')), findsWidgets);
       expect(find.textContaining('完成于'), findsOneWidget);
 
       // The bridge has already written the turn as terminal, but it holds the
@@ -257,10 +254,7 @@ void main({bool device = false}) {
       // navigation snapshot carries the running turn's timing, which is older
       // than the completion. This turn was stopped, so the footer reads 已停止.
       expect(h.controller.state.running, isFalse);
-      expect(
-        h.controller.state.turnTiming?.completedAtMillis,
-        isNotNull,
-      );
+      expect(h.controller.state.turnTiming?.completedAtMillis, isNotNull);
       expect(find.textContaining('已停止'), findsOneWidget);
       expect(
         h.controller.state.timeline.any((e) => e.text == '保留停止前输出'),
@@ -432,6 +426,7 @@ class _Session implements CodexSession {
   final responses = <Map<String, dynamic>>[];
   final turns = <Map<String, dynamic>>[];
   var reply = '';
+
   /// The turn the server still reports as in flight. The shipped bridge clears
   /// this only when the CLI process is gone, so a read taken in between sees
   /// the turn already written as terminal while `activeTurnId` still names it.

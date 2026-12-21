@@ -1768,8 +1768,9 @@ class _ModelSelectionSheet extends ConsumerWidget {
                       },
                     ),
             ),
-            if (state.activeAgent == AgentKind.codex &&
-                (efforts.isNotEmpty || _persistentAvailable(selected)))
+            if (efforts.isNotEmpty ||
+                (state.activeAgent == AgentKind.codex &&
+                    _persistentAvailable(selected)))
               Container(
                 decoration: const BoxDecoration(
                   color: codexSurface,
@@ -1779,7 +1780,7 @@ class _ModelSelectionSheet extends ConsumerWidget {
                 child: ReasoningEffortSelector(
                   value:
                       state.selectedEffort ??
-                      (selected == null
+                      (selected == null || state.activeAgent != AgentKind.codex
                           ? ''
                           : _fallbackStandardEffort(selected)),
                   options: _standardEfforts(efforts),
@@ -1804,36 +1805,6 @@ class _ModelSelectionSheet extends ConsumerWidget {
                   onChanged: controller.selectThreadEffort,
                 ),
               ),
-            if (state.activeAgent != AgentKind.codex && efforts.isNotEmpty) ...[
-              const Divider(height: 1, color: codexBorder),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 10, 20, 7),
-                child: Text(
-                  '思考强度',
-                  style: Theme.of(context).textTheme.labelLarge,
-                ),
-              ),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                padding: const EdgeInsets.symmetric(horizontal: 20),
-                child: Row(
-                  children: [
-                    for (var index = 0; index < efforts.length; index++) ...[
-                      if (index > 0) const SizedBox(width: 8),
-                      FilterChip(
-                        selected: efforts[index] == state.selectedEffort,
-                        onSelected: (_) =>
-                            controller.selectThreadEffort(efforts[index]),
-                        label: Text(
-                          reasoningEffortDisplayLabel(efforts[index]),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-              ),
-              const SizedBox(height: 12),
-            ],
           ],
         ),
       ),
