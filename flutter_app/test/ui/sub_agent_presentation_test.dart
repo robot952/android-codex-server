@@ -130,6 +130,33 @@ void main() {
     expect((rows[5] as CommandTimelineRenderRow).entries.single.id, 'fifth');
   });
 
+  test('groups adjacent MCP calls by turn and server, preserving order', () {
+    TimelineEntry mcp(String id, String turn, String server) => TimelineEntry(
+      id: id,
+      kind: TimelineKind.tool,
+      title: id,
+      turnId: turn,
+      toolServer: server,
+    );
+
+    final rows = <TimelineEntry>[
+      mcp('screen-a', 'turn-1', 'Windows'),
+      mcp('screen-b', 'turn-1', 'Windows'),
+      mcp('files', 'turn-1', 'filesystem'),
+      _entry('answer', TimelineKind.agentMessage, turnId: 'turn-1'),
+      mcp('next-turn', 'turn-2', 'Windows'),
+    ].toTimelineRenderRows();
+
+    expect(rows, hasLength(4));
+    expect(
+      (rows[0] as McpTimelineRenderRow).entries.map((entry) => entry.id),
+      ['screen-a', 'screen-b'],
+    );
+    expect((rows[1] as McpTimelineRenderRow).entries.single.id, 'files');
+    expect((rows[2] as TimelineEntryRenderRow).entry.id, 'answer');
+    expect((rows[3] as McpTimelineRenderRow).entries.single.id, 'next-turn');
+  });
+
   test('legacy commands never group with commands from a known turn', () {
     final rows = <TimelineEntry>[
       _command('first', ''),

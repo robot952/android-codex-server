@@ -3,6 +3,33 @@ import 'package:codex_remote/src/domain/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('Codex persistent requires support from the exact model', () {
+    const models = [
+      AgentModel(
+        id: 'catalog-id',
+        model: 'wire',
+        defaultEffort: 'medium',
+        efforts: ['medium', 'persistent'],
+      ),
+      AgentModel(id: 'legacy', defaultEffort: 'high', efforts: ['high']),
+      AgentModel(id: 'no-metadata', defaultEffort: 'persistent'),
+    ];
+    String? resolve(String model) => resolveModelSelection(
+      models,
+      model,
+      'persistent',
+      agent: AgentKind.codex,
+    ).effort;
+    expect(resolve('wire'), 'persistent');
+    expect(resolve('catalog-id'), 'persistent');
+    expect(resolve('legacy'), 'high');
+    expect(resolve('no-metadata'), isNull);
+    expect(resolve('custom/missing'), isNull);
+    expect(resolve('removed'), 'medium');
+    expect(codexEffortForModel(const [], 'wire', 'persistent'), isNull);
+    expect(codexEffortForModel(const [], 'wire', 'ultra'), 'ultra');
+  });
+
   test(
     'Claude preserves explicit model IDs and scopes effort to the model',
     () {

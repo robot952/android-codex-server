@@ -140,6 +140,23 @@ function createHistoryRpcBridge({ send, output, proxy, timeoutMs = 3000 }) {
     }
     const restricted = restrictedAnswer(item);
     if (restricted) return restricted;
+    // Even small MCP calls can contain private arguments or inline screenshots.
+    // Keep the same deferred shape regardless of how much output has arrived.
+    // history/item returns the native item after checking both identities.
+    if (item.type === "mcpToolCall" || item.type === "mcp_tool_call" || item.type === "dynamicToolCall") {
+      const name = boundedActionField(item.tool ?? item.toolName ?? item.tool_name ?? item.name, 328) || "";
+      const qualified = /^mcp__(.+?)__(.+)$/u.exec(name);
+      if (item.type !== "dynamicToolCall" || qualified) {
+        const tool = boundedActionField(qualified?.[2] ?? name, 160);
+        const server = item.server ?? item.serverName ?? item.server_name ?? qualified?.[1];
+        return {
+          type: "codexRemoteDeferred", previewKind: "mcpToolCall", id: item.id,
+          server: boundedActionField(server, 160) || "",
+          tool, title: tool || "工具调用", status: boundedActionField(item.status, 64) || "",
+          codexRemoteDetailsItemId: item.id,
+        };
+      }
+    }
     // Folded commands carry only a short preview and bounded action metadata. Other small items retain their
     // original shape, including all collaboration status/identity fields.
     if (item.type !== "commandExecution" && Buffer.byteLength(JSON.stringify(item)) <= itemBytes) return item;

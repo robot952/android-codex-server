@@ -1217,7 +1217,7 @@ as String,
 /// @nodoc
 mixin _$TurnTiming {
 
- String get threadId; String? get turnId; int get startedAtMillis; int? get completedAtMillis; bool get stopped;
+ String get threadId; String? get turnId; int get startedAtMillis; String get effort; int? get completedAtMillis; bool get stopped;
 /// Create a copy of TurnTiming
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -1230,16 +1230,16 @@ $TurnTimingCopyWith<TurnTiming> get copyWith => _$TurnTimingCopyWithImpl<TurnTim
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is TurnTiming&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.startedAtMillis, startedAtMillis) || other.startedAtMillis == startedAtMillis)&&(identical(other.completedAtMillis, completedAtMillis) || other.completedAtMillis == completedAtMillis)&&(identical(other.stopped, stopped) || other.stopped == stopped));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is TurnTiming&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.startedAtMillis, startedAtMillis) || other.startedAtMillis == startedAtMillis)&&(identical(other.effort, effort) || other.effort == effort)&&(identical(other.completedAtMillis, completedAtMillis) || other.completedAtMillis == completedAtMillis)&&(identical(other.stopped, stopped) || other.stopped == stopped));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,threadId,turnId,startedAtMillis,completedAtMillis,stopped);
+int get hashCode => Object.hash(runtimeType,threadId,turnId,startedAtMillis,effort,completedAtMillis,stopped);
 
 @override
 String toString() {
-  return 'TurnTiming(threadId: $threadId, turnId: $turnId, startedAtMillis: $startedAtMillis, completedAtMillis: $completedAtMillis, stopped: $stopped)';
+  return 'TurnTiming(threadId: $threadId, turnId: $turnId, startedAtMillis: $startedAtMillis, effort: $effort, completedAtMillis: $completedAtMillis, stopped: $stopped)';
 }
 
 
@@ -1250,7 +1250,7 @@ abstract mixin class $TurnTimingCopyWith<$Res>  {
   factory $TurnTimingCopyWith(TurnTiming value, $Res Function(TurnTiming) _then) = _$TurnTimingCopyWithImpl;
 @useResult
 $Res call({
- String threadId, String? turnId, int startedAtMillis, int? completedAtMillis, bool stopped
+ String threadId, String? turnId, int startedAtMillis, String effort, int? completedAtMillis, bool stopped
 });
 
 
@@ -1267,12 +1267,13 @@ class _$TurnTimingCopyWithImpl<$Res>
 
 /// Create a copy of TurnTiming
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? turnId = freezed,Object? startedAtMillis = null,Object? completedAtMillis = freezed,Object? stopped = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? threadId = null,Object? turnId = freezed,Object? startedAtMillis = null,Object? effort = null,Object? completedAtMillis = freezed,Object? stopped = null,}) {
   return _then(_self.copyWith(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,turnId: freezed == turnId ? _self.turnId : turnId // ignore: cast_nullable_to_non_nullable
 as String?,startedAtMillis: null == startedAtMillis ? _self.startedAtMillis : startedAtMillis // ignore: cast_nullable_to_non_nullable
-as int,completedAtMillis: freezed == completedAtMillis ? _self.completedAtMillis : completedAtMillis // ignore: cast_nullable_to_non_nullable
+as int,effort: null == effort ? _self.effort : effort // ignore: cast_nullable_to_non_nullable
+as String,completedAtMillis: freezed == completedAtMillis ? _self.completedAtMillis : completedAtMillis // ignore: cast_nullable_to_non_nullable
 as int?,stopped: null == stopped ? _self.stopped : stopped // ignore: cast_nullable_to_non_nullable
 as bool,
   ));
@@ -1359,10 +1360,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String? turnId,  int startedAtMillis,  int? completedAtMillis,  bool stopped)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String threadId,  String? turnId,  int startedAtMillis,  String effort,  int? completedAtMillis,  bool stopped)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _TurnTiming() when $default != null:
-return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.completedAtMillis,_that.stopped);case _:
+return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.effort,_that.completedAtMillis,_that.stopped);case _:
   return orElse();
 
 }
@@ -1380,10 +1381,10 @@ return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.complete
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String? turnId,  int startedAtMillis,  int? completedAtMillis,  bool stopped)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String threadId,  String? turnId,  int startedAtMillis,  String effort,  int? completedAtMillis,  bool stopped)  $default,) {final _that = this;
 switch (_that) {
 case _TurnTiming():
-return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.completedAtMillis,_that.stopped);case _:
+return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.effort,_that.completedAtMillis,_that.stopped);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -1400,10 +1401,10 @@ return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.complete
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String? turnId,  int startedAtMillis,  int? completedAtMillis,  bool stopped)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String threadId,  String? turnId,  int startedAtMillis,  String effort,  int? completedAtMillis,  bool stopped)?  $default,) {final _that = this;
 switch (_that) {
 case _TurnTiming() when $default != null:
-return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.completedAtMillis,_that.stopped);case _:
+return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.effort,_that.completedAtMillis,_that.stopped);case _:
   return null;
 
 }
@@ -1415,12 +1416,13 @@ return $default(_that.threadId,_that.turnId,_that.startedAtMillis,_that.complete
 @JsonSerializable()
 
 class _TurnTiming implements TurnTiming {
-  const _TurnTiming({required this.threadId, this.turnId, required this.startedAtMillis, this.completedAtMillis, this.stopped = false});
+  const _TurnTiming({required this.threadId, this.turnId, required this.startedAtMillis, this.effort = '', this.completedAtMillis, this.stopped = false});
   factory _TurnTiming.fromJson(Map<String, dynamic> json) => _$TurnTimingFromJson(json);
 
 @override final  String threadId;
 @override final  String? turnId;
 @override final  int startedAtMillis;
+@override@JsonKey() final  String effort;
 @override final  int? completedAtMillis;
 @override@JsonKey() final  bool stopped;
 
@@ -1437,16 +1439,16 @@ Map<String, dynamic> toJson() {
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _TurnTiming&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.startedAtMillis, startedAtMillis) || other.startedAtMillis == startedAtMillis)&&(identical(other.completedAtMillis, completedAtMillis) || other.completedAtMillis == completedAtMillis)&&(identical(other.stopped, stopped) || other.stopped == stopped));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _TurnTiming&&(identical(other.threadId, threadId) || other.threadId == threadId)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.startedAtMillis, startedAtMillis) || other.startedAtMillis == startedAtMillis)&&(identical(other.effort, effort) || other.effort == effort)&&(identical(other.completedAtMillis, completedAtMillis) || other.completedAtMillis == completedAtMillis)&&(identical(other.stopped, stopped) || other.stopped == stopped));
 }
 
 @JsonKey(includeFromJson: false, includeToJson: false)
 @override
-int get hashCode => Object.hash(runtimeType,threadId,turnId,startedAtMillis,completedAtMillis,stopped);
+int get hashCode => Object.hash(runtimeType,threadId,turnId,startedAtMillis,effort,completedAtMillis,stopped);
 
 @override
 String toString() {
-  return 'TurnTiming(threadId: $threadId, turnId: $turnId, startedAtMillis: $startedAtMillis, completedAtMillis: $completedAtMillis, stopped: $stopped)';
+  return 'TurnTiming(threadId: $threadId, turnId: $turnId, startedAtMillis: $startedAtMillis, effort: $effort, completedAtMillis: $completedAtMillis, stopped: $stopped)';
 }
 
 
@@ -1457,7 +1459,7 @@ abstract mixin class _$TurnTimingCopyWith<$Res> implements $TurnTimingCopyWith<$
   factory _$TurnTimingCopyWith(_TurnTiming value, $Res Function(_TurnTiming) _then) = __$TurnTimingCopyWithImpl;
 @override @useResult
 $Res call({
- String threadId, String? turnId, int startedAtMillis, int? completedAtMillis, bool stopped
+ String threadId, String? turnId, int startedAtMillis, String effort, int? completedAtMillis, bool stopped
 });
 
 
@@ -1474,12 +1476,13 @@ class __$TurnTimingCopyWithImpl<$Res>
 
 /// Create a copy of TurnTiming
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? turnId = freezed,Object? startedAtMillis = null,Object? completedAtMillis = freezed,Object? stopped = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? threadId = null,Object? turnId = freezed,Object? startedAtMillis = null,Object? effort = null,Object? completedAtMillis = freezed,Object? stopped = null,}) {
   return _then(_TurnTiming(
 threadId: null == threadId ? _self.threadId : threadId // ignore: cast_nullable_to_non_nullable
 as String,turnId: freezed == turnId ? _self.turnId : turnId // ignore: cast_nullable_to_non_nullable
 as String?,startedAtMillis: null == startedAtMillis ? _self.startedAtMillis : startedAtMillis // ignore: cast_nullable_to_non_nullable
-as int,completedAtMillis: freezed == completedAtMillis ? _self.completedAtMillis : completedAtMillis // ignore: cast_nullable_to_non_nullable
+as int,effort: null == effort ? _self.effort : effort // ignore: cast_nullable_to_non_nullable
+as String,completedAtMillis: freezed == completedAtMillis ? _self.completedAtMillis : completedAtMillis // ignore: cast_nullable_to_non_nullable
 as int?,stopped: null == stopped ? _self.stopped : stopped // ignore: cast_nullable_to_non_nullable
 as bool,
   ));
@@ -5402,7 +5405,7 @@ mixin _$TimelineEntry {
 // Empty for older snapshots and for live items not yet settled by Codex.
  String get turnStatus;// Explicit Codex assistant item phase. Empty only for legacy/unspecified.
  String get agentMessagePhase;// Native item identity for a server-projected, lazily loaded history row.
- String get detailsItemId; String get subAgentPath; String get subAgentThreadId; String get subAgentActivity; List<String> get reasoningSummary; List<String> get reasoningContent; List<InputQuestion> get questions;
+ String get detailsItemId; String get toolServer; String get toolArguments; List<String> get toolImageDataUris; String get subAgentPath; String get subAgentThreadId; String get subAgentActivity; List<String> get reasoningSummary; List<String> get reasoningContent; List<InputQuestion> get questions;
 /// Create a copy of TimelineEntry
 /// with the given fields replaced by the non-null parameter values.
 @JsonKey(includeFromJson: false, includeToJson: false)
@@ -5413,16 +5416,16 @@ $TimelineEntryCopyWith<TimelineEntry> get copyWith => _$TimelineEntryCopyWithImp
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is TimelineEntry&&(identical(other.id, id) || other.id == id)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.title, title) || other.title == title)&&(identical(other.text, text) || other.text == text)&&(identical(other.status, status) || other.status == status)&&(identical(other.command, command) || other.command == command)&&(identical(other.commandAction, commandAction) || other.commandAction == commandAction)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.output, output) || other.output == output)&&const DeepCollectionEquality().equals(other.changes, changes)&&const DeepCollectionEquality().equals(other.attachments, attachments)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.turnStatus, turnStatus) || other.turnStatus == turnStatus)&&(identical(other.agentMessagePhase, agentMessagePhase) || other.agentMessagePhase == agentMessagePhase)&&(identical(other.detailsItemId, detailsItemId) || other.detailsItemId == detailsItemId)&&(identical(other.subAgentPath, subAgentPath) || other.subAgentPath == subAgentPath)&&(identical(other.subAgentThreadId, subAgentThreadId) || other.subAgentThreadId == subAgentThreadId)&&(identical(other.subAgentActivity, subAgentActivity) || other.subAgentActivity == subAgentActivity)&&const DeepCollectionEquality().equals(other.reasoningSummary, reasoningSummary)&&const DeepCollectionEquality().equals(other.reasoningContent, reasoningContent)&&const DeepCollectionEquality().equals(other.questions, questions));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is TimelineEntry&&(identical(other.id, id) || other.id == id)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.title, title) || other.title == title)&&(identical(other.text, text) || other.text == text)&&(identical(other.status, status) || other.status == status)&&(identical(other.command, command) || other.command == command)&&(identical(other.commandAction, commandAction) || other.commandAction == commandAction)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.output, output) || other.output == output)&&const DeepCollectionEquality().equals(other.changes, changes)&&const DeepCollectionEquality().equals(other.attachments, attachments)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.turnStatus, turnStatus) || other.turnStatus == turnStatus)&&(identical(other.agentMessagePhase, agentMessagePhase) || other.agentMessagePhase == agentMessagePhase)&&(identical(other.detailsItemId, detailsItemId) || other.detailsItemId == detailsItemId)&&(identical(other.toolServer, toolServer) || other.toolServer == toolServer)&&(identical(other.toolArguments, toolArguments) || other.toolArguments == toolArguments)&&const DeepCollectionEquality().equals(other.toolImageDataUris, toolImageDataUris)&&(identical(other.subAgentPath, subAgentPath) || other.subAgentPath == subAgentPath)&&(identical(other.subAgentThreadId, subAgentThreadId) || other.subAgentThreadId == subAgentThreadId)&&(identical(other.subAgentActivity, subAgentActivity) || other.subAgentActivity == subAgentActivity)&&const DeepCollectionEquality().equals(other.reasoningSummary, reasoningSummary)&&const DeepCollectionEquality().equals(other.reasoningContent, reasoningContent)&&const DeepCollectionEquality().equals(other.questions, questions));
 }
 
 
 @override
-int get hashCode => Object.hashAll([runtimeType,id,kind,title,text,status,command,commandAction,cwd,output,const DeepCollectionEquality().hash(changes),const DeepCollectionEquality().hash(attachments),turnId,turnStatus,agentMessagePhase,detailsItemId,subAgentPath,subAgentThreadId,subAgentActivity,const DeepCollectionEquality().hash(reasoningSummary),const DeepCollectionEquality().hash(reasoningContent),const DeepCollectionEquality().hash(questions)]);
+int get hashCode => Object.hashAll([runtimeType,id,kind,title,text,status,command,commandAction,cwd,output,const DeepCollectionEquality().hash(changes),const DeepCollectionEquality().hash(attachments),turnId,turnStatus,agentMessagePhase,detailsItemId,toolServer,toolArguments,const DeepCollectionEquality().hash(toolImageDataUris),subAgentPath,subAgentThreadId,subAgentActivity,const DeepCollectionEquality().hash(reasoningSummary),const DeepCollectionEquality().hash(reasoningContent),const DeepCollectionEquality().hash(questions)]);
 
 @override
 String toString() {
-  return 'TimelineEntry(id: $id, kind: $kind, title: $title, text: $text, status: $status, command: $command, commandAction: $commandAction, cwd: $cwd, output: $output, changes: $changes, attachments: $attachments, turnId: $turnId, turnStatus: $turnStatus, agentMessagePhase: $agentMessagePhase, detailsItemId: $detailsItemId, subAgentPath: $subAgentPath, subAgentThreadId: $subAgentThreadId, subAgentActivity: $subAgentActivity, reasoningSummary: $reasoningSummary, reasoningContent: $reasoningContent, questions: $questions)';
+  return 'TimelineEntry(id: $id, kind: $kind, title: $title, text: $text, status: $status, command: $command, commandAction: $commandAction, cwd: $cwd, output: $output, changes: $changes, attachments: $attachments, turnId: $turnId, turnStatus: $turnStatus, agentMessagePhase: $agentMessagePhase, detailsItemId: $detailsItemId, toolServer: $toolServer, toolArguments: $toolArguments, toolImageDataUris: $toolImageDataUris, subAgentPath: $subAgentPath, subAgentThreadId: $subAgentThreadId, subAgentActivity: $subAgentActivity, reasoningSummary: $reasoningSummary, reasoningContent: $reasoningContent, questions: $questions)';
 }
 
 
@@ -5433,7 +5436,7 @@ abstract mixin class $TimelineEntryCopyWith<$Res>  {
   factory $TimelineEntryCopyWith(TimelineEntry value, $Res Function(TimelineEntry) _then) = _$TimelineEntryCopyWithImpl;
 @useResult
 $Res call({
- String id, TimelineKind kind, String title, String text, String status, String command, CommandAction? commandAction, String cwd, String output, List<FileChange> changes, List<MessageAttachment> attachments, String turnId, String turnStatus, String agentMessagePhase, String detailsItemId, String subAgentPath, String subAgentThreadId, String subAgentActivity, List<String> reasoningSummary, List<String> reasoningContent, List<InputQuestion> questions
+ String id, TimelineKind kind, String title, String text, String status, String command, CommandAction? commandAction, String cwd, String output, List<FileChange> changes, List<MessageAttachment> attachments, String turnId, String turnStatus, String agentMessagePhase, String detailsItemId, String toolServer, String toolArguments, List<String> toolImageDataUris, String subAgentPath, String subAgentThreadId, String subAgentActivity, List<String> reasoningSummary, List<String> reasoningContent, List<InputQuestion> questions
 });
 
 
@@ -5450,7 +5453,7 @@ class _$TimelineEntryCopyWithImpl<$Res>
 
 /// Create a copy of TimelineEntry
 /// with the given fields replaced by the non-null parameter values.
-@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? kind = null,Object? title = null,Object? text = null,Object? status = null,Object? command = null,Object? commandAction = freezed,Object? cwd = null,Object? output = null,Object? changes = null,Object? attachments = null,Object? turnId = null,Object? turnStatus = null,Object? agentMessagePhase = null,Object? detailsItemId = null,Object? subAgentPath = null,Object? subAgentThreadId = null,Object? subAgentActivity = null,Object? reasoningSummary = null,Object? reasoningContent = null,Object? questions = null,}) {
+@pragma('vm:prefer-inline') @override $Res call({Object? id = null,Object? kind = null,Object? title = null,Object? text = null,Object? status = null,Object? command = null,Object? commandAction = freezed,Object? cwd = null,Object? output = null,Object? changes = null,Object? attachments = null,Object? turnId = null,Object? turnStatus = null,Object? agentMessagePhase = null,Object? detailsItemId = null,Object? toolServer = null,Object? toolArguments = null,Object? toolImageDataUris = null,Object? subAgentPath = null,Object? subAgentThreadId = null,Object? subAgentActivity = null,Object? reasoningSummary = null,Object? reasoningContent = null,Object? questions = null,}) {
   return _then(_self.copyWith(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,kind: null == kind ? _self.kind : kind // ignore: cast_nullable_to_non_nullable
@@ -5467,7 +5470,10 @@ as List<MessageAttachment>,turnId: null == turnId ? _self.turnId : turnId // ign
 as String,turnStatus: null == turnStatus ? _self.turnStatus : turnStatus // ignore: cast_nullable_to_non_nullable
 as String,agentMessagePhase: null == agentMessagePhase ? _self.agentMessagePhase : agentMessagePhase // ignore: cast_nullable_to_non_nullable
 as String,detailsItemId: null == detailsItemId ? _self.detailsItemId : detailsItemId // ignore: cast_nullable_to_non_nullable
-as String,subAgentPath: null == subAgentPath ? _self.subAgentPath : subAgentPath // ignore: cast_nullable_to_non_nullable
+as String,toolServer: null == toolServer ? _self.toolServer : toolServer // ignore: cast_nullable_to_non_nullable
+as String,toolArguments: null == toolArguments ? _self.toolArguments : toolArguments // ignore: cast_nullable_to_non_nullable
+as String,toolImageDataUris: null == toolImageDataUris ? _self.toolImageDataUris : toolImageDataUris // ignore: cast_nullable_to_non_nullable
+as List<String>,subAgentPath: null == subAgentPath ? _self.subAgentPath : subAgentPath // ignore: cast_nullable_to_non_nullable
 as String,subAgentThreadId: null == subAgentThreadId ? _self.subAgentThreadId : subAgentThreadId // ignore: cast_nullable_to_non_nullable
 as String,subAgentActivity: null == subAgentActivity ? _self.subAgentActivity : subAgentActivity // ignore: cast_nullable_to_non_nullable
 as String,reasoningSummary: null == reasoningSummary ? _self.reasoningSummary : reasoningSummary // ignore: cast_nullable_to_non_nullable
@@ -5570,10 +5576,10 @@ return $default(_that);case _:
 /// }
 /// ```
 
-@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)?  $default,{required TResult orElse(),}) {final _that = this;
+@optionalTypeArgs TResult maybeWhen<TResult extends Object?>(TResult Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String toolServer,  String toolArguments,  List<String> toolImageDataUris,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)?  $default,{required TResult orElse(),}) {final _that = this;
 switch (_that) {
 case _TimelineEntry() when $default != null:
-return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
+return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.toolServer,_that.toolArguments,_that.toolImageDataUris,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
   return orElse();
 
 }
@@ -5591,10 +5597,10 @@ return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.co
 /// }
 /// ```
 
-@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)  $default,) {final _that = this;
+@optionalTypeArgs TResult when<TResult extends Object?>(TResult Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String toolServer,  String toolArguments,  List<String> toolImageDataUris,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)  $default,) {final _that = this;
 switch (_that) {
 case _TimelineEntry():
-return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
+return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.toolServer,_that.toolArguments,_that.toolImageDataUris,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
   throw StateError('Unexpected subclass');
 
 }
@@ -5611,10 +5617,10 @@ return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.co
 /// }
 /// ```
 
-@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)?  $default,) {final _that = this;
+@optionalTypeArgs TResult? whenOrNull<TResult extends Object?>(TResult? Function( String id,  TimelineKind kind,  String title,  String text,  String status,  String command,  CommandAction? commandAction,  String cwd,  String output,  List<FileChange> changes,  List<MessageAttachment> attachments,  String turnId,  String turnStatus,  String agentMessagePhase,  String detailsItemId,  String toolServer,  String toolArguments,  List<String> toolImageDataUris,  String subAgentPath,  String subAgentThreadId,  String subAgentActivity,  List<String> reasoningSummary,  List<String> reasoningContent,  List<InputQuestion> questions)?  $default,) {final _that = this;
 switch (_that) {
 case _TimelineEntry() when $default != null:
-return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
+return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.command,_that.commandAction,_that.cwd,_that.output,_that.changes,_that.attachments,_that.turnId,_that.turnStatus,_that.agentMessagePhase,_that.detailsItemId,_that.toolServer,_that.toolArguments,_that.toolImageDataUris,_that.subAgentPath,_that.subAgentThreadId,_that.subAgentActivity,_that.reasoningSummary,_that.reasoningContent,_that.questions);case _:
   return null;
 
 }
@@ -5626,7 +5632,7 @@ return $default(_that.id,_that.kind,_that.title,_that.text,_that.status,_that.co
 
 
 class _TimelineEntry implements TimelineEntry {
-  const _TimelineEntry({required this.id, required this.kind, this.title = '', this.text = '', this.status = '', this.command = '', this.commandAction, this.cwd = '', this.output = '', final  List<FileChange> changes = const <FileChange>[], final  List<MessageAttachment> attachments = const <MessageAttachment>[], this.turnId = '', this.turnStatus = '', this.agentMessagePhase = '', this.detailsItemId = '', this.subAgentPath = '', this.subAgentThreadId = '', this.subAgentActivity = '', final  List<String> reasoningSummary = const <String>[], final  List<String> reasoningContent = const <String>[], final  List<InputQuestion> questions = const <InputQuestion>[]}): _changes = changes,_attachments = attachments,_reasoningSummary = reasoningSummary,_reasoningContent = reasoningContent,_questions = questions;
+  const _TimelineEntry({required this.id, required this.kind, this.title = '', this.text = '', this.status = '', this.command = '', this.commandAction, this.cwd = '', this.output = '', final  List<FileChange> changes = const <FileChange>[], final  List<MessageAttachment> attachments = const <MessageAttachment>[], this.turnId = '', this.turnStatus = '', this.agentMessagePhase = '', this.detailsItemId = '', this.toolServer = '', this.toolArguments = '', final  List<String> toolImageDataUris = const <String>[], this.subAgentPath = '', this.subAgentThreadId = '', this.subAgentActivity = '', final  List<String> reasoningSummary = const <String>[], final  List<String> reasoningContent = const <String>[], final  List<InputQuestion> questions = const <InputQuestion>[]}): _changes = changes,_attachments = attachments,_toolImageDataUris = toolImageDataUris,_reasoningSummary = reasoningSummary,_reasoningContent = reasoningContent,_questions = questions;
   
 
 @override final  String id;
@@ -5660,6 +5666,15 @@ class _TimelineEntry implements TimelineEntry {
 @override@JsonKey() final  String agentMessagePhase;
 // Native item identity for a server-projected, lazily loaded history row.
 @override@JsonKey() final  String detailsItemId;
+@override@JsonKey() final  String toolServer;
+@override@JsonKey() final  String toolArguments;
+ final  List<String> _toolImageDataUris;
+@override@JsonKey() List<String> get toolImageDataUris {
+  if (_toolImageDataUris is EqualUnmodifiableListView) return _toolImageDataUris;
+  // ignore: implicit_dynamic_type
+  return EqualUnmodifiableListView(_toolImageDataUris);
+}
+
 @override@JsonKey() final  String subAgentPath;
 @override@JsonKey() final  String subAgentThreadId;
 @override@JsonKey() final  String subAgentActivity;
@@ -5695,16 +5710,16 @@ _$TimelineEntryCopyWith<_TimelineEntry> get copyWith => __$TimelineEntryCopyWith
 
 @override
 bool operator ==(Object other) {
-  return identical(this, other) || (other.runtimeType == runtimeType&&other is _TimelineEntry&&(identical(other.id, id) || other.id == id)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.title, title) || other.title == title)&&(identical(other.text, text) || other.text == text)&&(identical(other.status, status) || other.status == status)&&(identical(other.command, command) || other.command == command)&&(identical(other.commandAction, commandAction) || other.commandAction == commandAction)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.output, output) || other.output == output)&&const DeepCollectionEquality().equals(other._changes, _changes)&&const DeepCollectionEquality().equals(other._attachments, _attachments)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.turnStatus, turnStatus) || other.turnStatus == turnStatus)&&(identical(other.agentMessagePhase, agentMessagePhase) || other.agentMessagePhase == agentMessagePhase)&&(identical(other.detailsItemId, detailsItemId) || other.detailsItemId == detailsItemId)&&(identical(other.subAgentPath, subAgentPath) || other.subAgentPath == subAgentPath)&&(identical(other.subAgentThreadId, subAgentThreadId) || other.subAgentThreadId == subAgentThreadId)&&(identical(other.subAgentActivity, subAgentActivity) || other.subAgentActivity == subAgentActivity)&&const DeepCollectionEquality().equals(other._reasoningSummary, _reasoningSummary)&&const DeepCollectionEquality().equals(other._reasoningContent, _reasoningContent)&&const DeepCollectionEquality().equals(other._questions, _questions));
+  return identical(this, other) || (other.runtimeType == runtimeType&&other is _TimelineEntry&&(identical(other.id, id) || other.id == id)&&(identical(other.kind, kind) || other.kind == kind)&&(identical(other.title, title) || other.title == title)&&(identical(other.text, text) || other.text == text)&&(identical(other.status, status) || other.status == status)&&(identical(other.command, command) || other.command == command)&&(identical(other.commandAction, commandAction) || other.commandAction == commandAction)&&(identical(other.cwd, cwd) || other.cwd == cwd)&&(identical(other.output, output) || other.output == output)&&const DeepCollectionEquality().equals(other._changes, _changes)&&const DeepCollectionEquality().equals(other._attachments, _attachments)&&(identical(other.turnId, turnId) || other.turnId == turnId)&&(identical(other.turnStatus, turnStatus) || other.turnStatus == turnStatus)&&(identical(other.agentMessagePhase, agentMessagePhase) || other.agentMessagePhase == agentMessagePhase)&&(identical(other.detailsItemId, detailsItemId) || other.detailsItemId == detailsItemId)&&(identical(other.toolServer, toolServer) || other.toolServer == toolServer)&&(identical(other.toolArguments, toolArguments) || other.toolArguments == toolArguments)&&const DeepCollectionEquality().equals(other._toolImageDataUris, _toolImageDataUris)&&(identical(other.subAgentPath, subAgentPath) || other.subAgentPath == subAgentPath)&&(identical(other.subAgentThreadId, subAgentThreadId) || other.subAgentThreadId == subAgentThreadId)&&(identical(other.subAgentActivity, subAgentActivity) || other.subAgentActivity == subAgentActivity)&&const DeepCollectionEquality().equals(other._reasoningSummary, _reasoningSummary)&&const DeepCollectionEquality().equals(other._reasoningContent, _reasoningContent)&&const DeepCollectionEquality().equals(other._questions, _questions));
 }
 
 
 @override
-int get hashCode => Object.hashAll([runtimeType,id,kind,title,text,status,command,commandAction,cwd,output,const DeepCollectionEquality().hash(_changes),const DeepCollectionEquality().hash(_attachments),turnId,turnStatus,agentMessagePhase,detailsItemId,subAgentPath,subAgentThreadId,subAgentActivity,const DeepCollectionEquality().hash(_reasoningSummary),const DeepCollectionEquality().hash(_reasoningContent),const DeepCollectionEquality().hash(_questions)]);
+int get hashCode => Object.hashAll([runtimeType,id,kind,title,text,status,command,commandAction,cwd,output,const DeepCollectionEquality().hash(_changes),const DeepCollectionEquality().hash(_attachments),turnId,turnStatus,agentMessagePhase,detailsItemId,toolServer,toolArguments,const DeepCollectionEquality().hash(_toolImageDataUris),subAgentPath,subAgentThreadId,subAgentActivity,const DeepCollectionEquality().hash(_reasoningSummary),const DeepCollectionEquality().hash(_reasoningContent),const DeepCollectionEquality().hash(_questions)]);
 
 @override
 String toString() {
-  return 'TimelineEntry(id: $id, kind: $kind, title: $title, text: $text, status: $status, command: $command, commandAction: $commandAction, cwd: $cwd, output: $output, changes: $changes, attachments: $attachments, turnId: $turnId, turnStatus: $turnStatus, agentMessagePhase: $agentMessagePhase, detailsItemId: $detailsItemId, subAgentPath: $subAgentPath, subAgentThreadId: $subAgentThreadId, subAgentActivity: $subAgentActivity, reasoningSummary: $reasoningSummary, reasoningContent: $reasoningContent, questions: $questions)';
+  return 'TimelineEntry(id: $id, kind: $kind, title: $title, text: $text, status: $status, command: $command, commandAction: $commandAction, cwd: $cwd, output: $output, changes: $changes, attachments: $attachments, turnId: $turnId, turnStatus: $turnStatus, agentMessagePhase: $agentMessagePhase, detailsItemId: $detailsItemId, toolServer: $toolServer, toolArguments: $toolArguments, toolImageDataUris: $toolImageDataUris, subAgentPath: $subAgentPath, subAgentThreadId: $subAgentThreadId, subAgentActivity: $subAgentActivity, reasoningSummary: $reasoningSummary, reasoningContent: $reasoningContent, questions: $questions)';
 }
 
 
@@ -5715,7 +5730,7 @@ abstract mixin class _$TimelineEntryCopyWith<$Res> implements $TimelineEntryCopy
   factory _$TimelineEntryCopyWith(_TimelineEntry value, $Res Function(_TimelineEntry) _then) = __$TimelineEntryCopyWithImpl;
 @override @useResult
 $Res call({
- String id, TimelineKind kind, String title, String text, String status, String command, CommandAction? commandAction, String cwd, String output, List<FileChange> changes, List<MessageAttachment> attachments, String turnId, String turnStatus, String agentMessagePhase, String detailsItemId, String subAgentPath, String subAgentThreadId, String subAgentActivity, List<String> reasoningSummary, List<String> reasoningContent, List<InputQuestion> questions
+ String id, TimelineKind kind, String title, String text, String status, String command, CommandAction? commandAction, String cwd, String output, List<FileChange> changes, List<MessageAttachment> attachments, String turnId, String turnStatus, String agentMessagePhase, String detailsItemId, String toolServer, String toolArguments, List<String> toolImageDataUris, String subAgentPath, String subAgentThreadId, String subAgentActivity, List<String> reasoningSummary, List<String> reasoningContent, List<InputQuestion> questions
 });
 
 
@@ -5732,7 +5747,7 @@ class __$TimelineEntryCopyWithImpl<$Res>
 
 /// Create a copy of TimelineEntry
 /// with the given fields replaced by the non-null parameter values.
-@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? kind = null,Object? title = null,Object? text = null,Object? status = null,Object? command = null,Object? commandAction = freezed,Object? cwd = null,Object? output = null,Object? changes = null,Object? attachments = null,Object? turnId = null,Object? turnStatus = null,Object? agentMessagePhase = null,Object? detailsItemId = null,Object? subAgentPath = null,Object? subAgentThreadId = null,Object? subAgentActivity = null,Object? reasoningSummary = null,Object? reasoningContent = null,Object? questions = null,}) {
+@override @pragma('vm:prefer-inline') $Res call({Object? id = null,Object? kind = null,Object? title = null,Object? text = null,Object? status = null,Object? command = null,Object? commandAction = freezed,Object? cwd = null,Object? output = null,Object? changes = null,Object? attachments = null,Object? turnId = null,Object? turnStatus = null,Object? agentMessagePhase = null,Object? detailsItemId = null,Object? toolServer = null,Object? toolArguments = null,Object? toolImageDataUris = null,Object? subAgentPath = null,Object? subAgentThreadId = null,Object? subAgentActivity = null,Object? reasoningSummary = null,Object? reasoningContent = null,Object? questions = null,}) {
   return _then(_TimelineEntry(
 id: null == id ? _self.id : id // ignore: cast_nullable_to_non_nullable
 as String,kind: null == kind ? _self.kind : kind // ignore: cast_nullable_to_non_nullable
@@ -5749,7 +5764,10 @@ as List<MessageAttachment>,turnId: null == turnId ? _self.turnId : turnId // ign
 as String,turnStatus: null == turnStatus ? _self.turnStatus : turnStatus // ignore: cast_nullable_to_non_nullable
 as String,agentMessagePhase: null == agentMessagePhase ? _self.agentMessagePhase : agentMessagePhase // ignore: cast_nullable_to_non_nullable
 as String,detailsItemId: null == detailsItemId ? _self.detailsItemId : detailsItemId // ignore: cast_nullable_to_non_nullable
-as String,subAgentPath: null == subAgentPath ? _self.subAgentPath : subAgentPath // ignore: cast_nullable_to_non_nullable
+as String,toolServer: null == toolServer ? _self.toolServer : toolServer // ignore: cast_nullable_to_non_nullable
+as String,toolArguments: null == toolArguments ? _self.toolArguments : toolArguments // ignore: cast_nullable_to_non_nullable
+as String,toolImageDataUris: null == toolImageDataUris ? _self._toolImageDataUris : toolImageDataUris // ignore: cast_nullable_to_non_nullable
+as List<String>,subAgentPath: null == subAgentPath ? _self.subAgentPath : subAgentPath // ignore: cast_nullable_to_non_nullable
 as String,subAgentThreadId: null == subAgentThreadId ? _self.subAgentThreadId : subAgentThreadId // ignore: cast_nullable_to_non_nullable
 as String,subAgentActivity: null == subAgentActivity ? _self.subAgentActivity : subAgentActivity // ignore: cast_nullable_to_non_nullable
 as String,reasoningSummary: null == reasoningSummary ? _self._reasoningSummary : reasoningSummary // ignore: cast_nullable_to_non_nullable

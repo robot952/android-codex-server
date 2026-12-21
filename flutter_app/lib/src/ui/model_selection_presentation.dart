@@ -32,6 +32,7 @@ String modelSelectionLabel(
 }
 
 String reasoningEffortDisplayLabel(String effort) => switch (effort.trim()) {
+  'persistent' => '持续',
   'minimal' => '极低',
   'low' => '低',
   'medium' => '中',

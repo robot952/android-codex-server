@@ -573,19 +573,6 @@ extension MessageQueueController on AppController {
           : modelSettings.preferredModel.trim().isEmpty
           ? null
           : modelSettings.preferredModel.trim();
-      final requestedEffort = settings.selectedEffort?.trim().isNotEmpty == true
-          ? settings.selectedEffort
-          : modelSettings.preferredEffort.trim().isEmpty
-          ? null
-          : modelSettings.preferredEffort.trim();
-      final effort = queue.key.agent == AgentKind.claudeCode
-          ? resolveModelSelection(
-              settings.models,
-              model ?? '',
-              requestedEffort ?? '',
-              agent: AgentKind.claudeCode,
-            ).effort
-          : requestedEffort;
       if (!steer &&
           queue.key.agent == AgentKind.openCode &&
           (modelSettings.customModels.any(
@@ -634,6 +621,7 @@ extension MessageQueueController on AppController {
       );
       requestSent = true;
       final String turnId;
+      String? effort;
       if (steer) {
         await _agents.steerTurn(
           queue.key,
@@ -644,6 +632,13 @@ extension MessageQueueController on AppController {
         );
         turnId = steeringTurnId;
       } else {
+        effort = _effortForNewTurn(
+          queue.key,
+          model,
+          settings.selectedEffort,
+          settings.models,
+          modelSettings,
+        );
         turnId = await _agents.startTurn(
           queue.key,
           threadId: queue.thread.id,
@@ -709,10 +704,12 @@ extension MessageQueueController on AppController {
                 .toList(growable: false),
             turnTiming: preserve || steer
                 ? value.turnTiming
-                : TurnTiming(
-                    threadId: queue.thread.id,
-                    turnId: turnId,
-                    startedAtMillis: DateTime.now().millisecondsSinceEpoch,
+                : _acceptedTiming(
+                    queue.key,
+                    queue.thread.id,
+                    turnId,
+                    effort,
+                    value.turnTiming,
                   ),
           );
         });

@@ -310,9 +310,14 @@ int estimateTimelineWeightChars(List<TimelineEntry> timeline) {
         entry.turnStatus.length +
         entry.agentMessagePhase.length +
         entry.detailsItemId.length +
+        entry.toolServer.length +
+        entry.toolArguments.length +
         entry.subAgentPath.length +
         entry.subAgentThreadId.length +
         entry.subAgentActivity.length;
+    for (final value in entry.toolImageDataUris) {
+      result += value.length;
+    }
     for (final value in entry.reasoningSummary) {
       result += value.length;
     }

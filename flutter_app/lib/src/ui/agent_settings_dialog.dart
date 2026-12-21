@@ -1698,6 +1698,7 @@ const reasoningEffortOptions = <String>[
 
 String reasoningEffortLabel(String effort) => switch (effort) {
   '' => '默认（由 Agent 决定）',
+  'persistent' => '持续',
   'minimal' => '极低',
   'low' => '低',
   'medium' => '中',

@@ -204,6 +204,7 @@ _TurnTiming _$TurnTimingFromJson(Map<String, dynamic> json) => _TurnTiming(
   threadId: json['threadId'] as String,
   turnId: json['turnId'] as String?,
   startedAtMillis: (json['startedAtMillis'] as num).toInt(),
+  effort: json['effort'] as String? ?? '',
   completedAtMillis: (json['completedAtMillis'] as num?)?.toInt(),
   stopped: json['stopped'] as bool? ?? false,
 );
@@ -213,6 +214,7 @@ Map<String, dynamic> _$TurnTimingToJson(_TurnTiming instance) =>
       'threadId': instance.threadId,
       'turnId': instance.turnId,
       'startedAtMillis': instance.startedAtMillis,
+      'effort': instance.effort,
       'completedAtMillis': instance.completedAtMillis,
       'stopped': instance.stopped,
     };

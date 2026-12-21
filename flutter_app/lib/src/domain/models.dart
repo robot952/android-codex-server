@@ -217,6 +217,7 @@ abstract class TurnTiming with _$TurnTiming {
     required String threadId,
     String? turnId,
     required int startedAtMillis,
+    @Default('') String effort,
     int? completedAtMillis,
     @Default(false) bool stopped,
   }) = _TurnTiming;
@@ -553,6 +554,9 @@ abstract class TimelineEntry with _$TimelineEntry {
     @Default('') String agentMessagePhase,
     // Native item identity for a server-projected, lazily loaded history row.
     @Default('') String detailsItemId,
+    @Default('') String toolServer,
+    @Default('') String toolArguments,
+    @Default(<String>[]) List<String> toolImageDataUris,
     @Default('') String subAgentPath,
     @Default('') String subAgentThreadId,
     @Default('') String subAgentActivity,

@@ -4585,19 +4585,8 @@ class AppController extends StateNotifier<AppUiState> {
         : modelSettings.preferredModel.trim().isEmpty
         ? null
         : modelSettings.preferredModel.trim();
-    final requestedEffort = state.selectedEffort?.trim().isNotEmpty == true
-        ? state.selectedEffort
-        : modelSettings.preferredEffort.trim().isEmpty
-        ? null
-        : modelSettings.preferredEffort.trim();
-    final effort = state.activeAgent == AgentKind.claudeCode
-        ? resolveModelSelection(
-            state.models,
-            model ?? '',
-            requestedEffort ?? '',
-            agent: AgentKind.claudeCode,
-          ).effort
-        : requestedEffort;
+    final selectedEffort = state.selectedEffort;
+    final selectedModels = state.models;
     // 子 Agent 模型只取设置页全局默认值；会话级覆盖已移除，空值表示
     // 跟随主模型，由 bridge 转成 CLI 自己的 "inherit"。
     final subagentModel =
@@ -4691,6 +4680,7 @@ class AppController extends StateNotifier<AppUiState> {
         return false;
       }
       late final String turnId;
+      String? effort;
       final steering = steeringTurnId?.isNotEmpty == true;
       if (steering) {
         await _agents.steerTurn(
@@ -4724,6 +4714,13 @@ class AppController extends StateNotifier<AppUiState> {
           discardUnsentQuestion();
           return false;
         }
+        effort = _effortForNewTurn(
+          key,
+          model,
+          selectedEffort,
+          selectedModels,
+          modelSettings,
+        );
         turnId = await _agents.startTurn(
           key,
           threadId: thread.id,
@@ -4746,7 +4743,6 @@ class AppController extends StateNotifier<AppUiState> {
           'send_accepted profile=$profileId agent=${key.agent.name} '
               'thread=${thread.id} turn=$turnId',
         );
-        final startedAt = DateTime.now().millisecondsSinceEpoch;
         final preserveTurnState =
             preserveComposer &&
             (hasCompleted(turnId) ||
@@ -4770,10 +4766,12 @@ class AppController extends StateNotifier<AppUiState> {
                 ),
           turnTiming: steering || preserveTurnState
               ? state.turnTiming
-              : TurnTiming(
-                  threadId: thread.id,
-                  turnId: turnId,
-                  startedAtMillis: startedAt,
+              : _acceptedTiming(
+                  key,
+                  thread.id,
+                  turnId,
+                  effort,
+                  state.turnTiming,
                 ),
         );
       }
@@ -5718,6 +5716,79 @@ class AppController extends StateNotifier<AppUiState> {
     });
   }
 
+  String? _preferredEffortForModel(
+    AgentKind agent,
+    String? model,
+    AgentModelSettings? defaults,
+  ) {
+    final preferred = defaults?.preferredEffort.trim() ?? '';
+    if (preferred.isEmpty) return null;
+    if (agent == AgentKind.codex &&
+        preferred.toLowerCase() == 'persistent' &&
+        defaults?.preferredModel.trim() != model) {
+      return null;
+    }
+    return preferred;
+  }
+
+  String? _effortForNewTurn(
+    AgentConnectionKey key,
+    String? model,
+    String? selectedEffort,
+    List<AgentModel> selectedModels,
+    AgentModelSettings defaults,
+  ) {
+    final requested = selectedEffort?.trim().isNotEmpty == true
+        ? selectedEffort
+        : _preferredEffortForModel(key.agent, model, defaults);
+    if (key.agent == AgentKind.claudeCode) {
+      return resolveModelSelection(
+        selectedModels,
+        model ?? '',
+        requested ?? '',
+        agent: key.agent,
+      ).effort;
+    }
+    if (key.agent != AgentKind.codex) return requested;
+    // 排队时固定了用户选择，实际派发前仍须核对所属服务器的最新目录。
+    final catalog =
+        state.agentModelLists[key] ??
+        (_isActiveKey(key) ? state.models : const <AgentModel>[]);
+    return codexEffortForModel(catalog, model, requested);
+  }
+
+  TurnTiming _acceptedTiming(
+    AgentConnectionKey key,
+    String threadId,
+    String turnId,
+    String? effort,
+    TurnTiming? current,
+  ) {
+    final timing = TurnTiming(
+      threadId: threadId,
+      turnId: turnId,
+      startedAtMillis:
+          current != null &&
+              current.turnId == turnId &&
+              _canReuseTurnTiming(current, threadId, turnId)
+          ? current.startedAtMillis
+          : DateTime.now().millisecondsSinceEpoch,
+      effort: effort ?? '',
+    );
+    // turn/started 可能早于 start 的 RPC 确认，先前落盘的计时还不知道档位。
+    if (key.agent == AgentKind.codex && effort == 'persistent') {
+      final id = threadPreferenceKey(key.profileId, key.agent, threadId);
+      unawaited(
+        _persist(
+          (stored) => stored.copyWith(
+            completedTurnTimings: {...stored.completedTurnTimings, id: timing},
+          ),
+        ),
+      );
+    }
+    return timing;
+  }
+
   void selectThreadModel(String model, {String? effort}) {
     if (state.isThreadReadOnly) return;
     if (!state.activeAgentCapabilities.models) return;
@@ -5732,6 +5803,15 @@ class AppController extends StateNotifier<AppUiState> {
       return;
     }
     var normalizedEffort = effort?.trim() ?? state.selectedEffort ?? '';
+    if (state.activeAgent == AgentKind.codex) {
+      normalizedEffort =
+          codexEffortForModel(
+            state.models,
+            normalizedModel,
+            normalizedEffort,
+          ) ??
+          '';
+    }
     if (state.activeAgent == AgentKind.claudeCode) {
       try {
         normalizedEffort = normalizeClaudeCodeReasoningEffort(normalizedEffort);
@@ -5853,7 +5933,7 @@ class AppController extends StateNotifier<AppUiState> {
         ? preference.effort
         : preference?.effort.isNotEmpty == true
         ? preference!.effort
-        : defaults?.preferredEffort ?? '';
+        : _preferredEffortForModel(key.agent, configuredModel, defaults) ?? '';
     final resolvedModel = resolveModelSelection(
       state.models,
       configuredModel,
@@ -5865,11 +5945,14 @@ class AppController extends StateNotifier<AppUiState> {
         : sameInitialThread && initialSnapshot!.selectedModel != null
         ? initialSnapshot.selectedModel
         : resolvedModel.model;
-    final selectedEffort = sameVisibleThread
+    final candidateEffort = sameVisibleThread
         ? state.selectedEffort
         : sameInitialThread && initialSnapshot!.selectedEffort != null
         ? initialSnapshot.selectedEffort
         : resolvedModel.effort;
+    final selectedEffort = key.agent == AgentKind.codex
+        ? codexEffortForModel(state.models, selectedModel, candidateEffort)
+        : candidateEffort;
     final threadHasActiveTurn =
         snapshot.thread.activeTurnId?.trim().isNotEmpty == true;
     final threadStatusRunning = _threadStatusIndicatesRunning(
@@ -5936,27 +6019,31 @@ class AppController extends StateNotifier<AppUiState> {
         _canReuseTurnTiming(currentTiming, snapshot.thread.id, activeTurnId)
         ? currentTiming
         : null;
-    final resolvedReusableTiming =
-        reusableTiming != null &&
-            (reusableTiming.turnId?.trim().isEmpty ?? true) &&
-            activeTurnId?.trim().isNotEmpty == true
-        ? reusableTiming.copyWith(turnId: activeTurnId)
-        : reusableTiming;
     final serverStartedAt = snapshot.activeTurnStartedAtMillis;
+    final savedActiveTiming =
+        key.agent == AgentKind.codex &&
+            activeTurnId != null &&
+            storedTiming?.turnId == activeTurnId &&
+            _canReuseTurnTiming(storedTiming, snapshot.thread.id, activeTurnId)
+        ? storedTiming
+        : null;
+    final activeEffort =
+        (sameVisibleThread || sameInitialThread) &&
+            reusableTiming != null &&
+            reusableTiming.effort.isNotEmpty
+        ? reusableTiming.effort
+        : savedActiveTiming?.effort ?? '';
     final turnTiming = running
-        ? serverStartedAt != null &&
-                  resolvedReusableTiming?.startedAtMillis != serverStartedAt
-              ? TurnTiming(
-                  threadId: snapshot.thread.id,
-                  turnId: activeTurnId,
-                  startedAtMillis: serverStartedAt,
-                )
-              : resolvedReusableTiming ??
-                    TurnTiming(
-                      threadId: snapshot.thread.id,
-                      turnId: activeTurnId,
-                      startedAtMillis: DateTime.now().millisecondsSinceEpoch,
-                    )
+        ? TurnTiming(
+            threadId: snapshot.thread.id,
+            turnId: activeTurnId ?? reusableTiming?.turnId,
+            startedAtMillis:
+                serverStartedAt ??
+                reusableTiming?.startedAtMillis ??
+                savedActiveTiming?.startedAtMillis ??
+                DateTime.now().millisecondsSinceEpoch,
+            effort: activeEffort,
+          )
         : completedTiming;
     state = state.copyWith(
       screen: targetScreen,
@@ -7224,6 +7311,32 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  String? _effortAfterCatalogChange(
+    AgentConnectionKey key,
+    List<AgentModel> models,
+    AgentModelSettings defaults,
+  ) {
+    final selected = state.selectedEffort;
+    if (key.agent != AgentKind.codex || !_isActiveKey(key)) return selected;
+    final model = state.selectedModel;
+    final thread = state.activeThread;
+    // 先打开会话，后拿到目录时，恢复同一模型的已保存偏好。
+    if (thread != null && model != null && selected == null) {
+      final saved =
+          _stored.threadModelPreferences[threadPreferenceKey(
+            key.profileId,
+            key.agent,
+            thread.id,
+          )];
+      if ((saved?.model ?? defaults.preferredModel) == model &&
+          (saved?.effort ?? defaults.preferredEffort).trim().toLowerCase() ==
+              'persistent') {
+        return codexEffortForModel(models, model, 'persistent');
+      }
+    }
+    return codexEffortForModel(models, model, selected);
+  }
+
   Future<void> _loadLaneModels(AgentConnectionKey key) {
     final generation = _agents.generation(key);
     final pending = _modelLoadRequests[key];
@@ -7268,6 +7381,7 @@ class AppController extends StateNotifier<AppUiState> {
                 key: models,
               }),
               models: _isActiveKey(key) ? models : state.models,
+              selectedEffort: _effortAfterCatalogChange(key, models, settings),
             );
             _scheduleCustomModelSync(key.profileId, key.agent, immediate: true);
             timing.finish(count: models.length);
@@ -9013,7 +9127,7 @@ class AppController extends StateNotifier<AppUiState> {
           : state.selectedModel,
       selectedEffort: active && !selectedIsAvailable
           ? fallback.effort
-          : state.selectedEffort,
+          : _effortAfterCatalogChange(key, catalog, updatedSettings),
       error: null,
     );
     _connections.registerProfile(updatedProfile);

@@ -152,6 +152,15 @@ final class CommandTimelineRenderRow extends TimelineRenderRow {
       'commands:${entries.first.turnId}:${entries.first.id}';
 }
 
+final class McpTimelineRenderRow extends TimelineRenderRow {
+  McpTimelineRenderRow(this.entries) : assert(entries.isNotEmpty);
+
+  final List<TimelineEntry> entries;
+
+  @override
+  String get stableKey => 'mcp:${entries.first.turnId}:${entries.first.id}';
+}
+
 extension SubAgentTimelinePresentation on List<TimelineEntry> {
   /// Groups adjacent sub-agent activities or commands from the same turn.
   List<TimelineRenderRow> toTimelineRenderRows() {
@@ -160,6 +169,7 @@ extension SubAgentTimelinePresentation on List<TimelineEntry> {
     final rows = <TimelineRenderRow>[];
     final pendingAgents = <TimelineEntry>[];
     final pendingCommands = <TimelineEntry>[];
+    final pendingMcp = <TimelineEntry>[];
     final knownPaths = <String, String>{
       for (final entry in this)
         if (entry.kind == TimelineKind.subAgent &&
@@ -180,7 +190,27 @@ extension SubAgentTimelinePresentation on List<TimelineEntry> {
       pendingCommands.clear();
     }
 
+    void flushMcp() {
+      if (pendingMcp.isEmpty) return;
+      rows.add(McpTimelineRenderRow(List.unmodifiable(pendingMcp)));
+      pendingMcp.clear();
+    }
+
     for (final entry in this) {
+      if (entry.kind == TimelineKind.tool && entry.toolServer.isNotEmpty) {
+        flushAgents();
+        flushCommands();
+        if (pendingMcp.isNotEmpty &&
+            (entry.turnId.isEmpty ||
+                pendingMcp.last.turnId != entry.turnId ||
+                pendingMcp.last.toolServer != entry.toolServer ||
+                pendingMcp.length >= 32)) {
+          flushMcp();
+        }
+        pendingMcp.add(entry);
+        continue;
+      }
+      flushMcp();
       if (entry.kind == TimelineKind.command) {
         flushAgents();
         // Adjacent legacy commands with no turn ID may group with each other,
@@ -217,6 +247,7 @@ extension SubAgentTimelinePresentation on List<TimelineEntry> {
     }
     flushAgents();
     flushCommands();
+    flushMcp();
     return List.unmodifiable(rows);
   }
 

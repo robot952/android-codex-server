@@ -162,6 +162,73 @@ async function responseFor(f, id) {
   throw new Error("Fixture response missing");
 }
 
+test("MCP notifications stay native and only expanded history items return arguments, text and images", async () => {
+  const small = { type: "mcpToolCall", id: "click", status: "completed", server: "Windows", tool: "Click",
+    arguments: { target: "PRIVATE_TARGET" }, result: { content: [{ type: "text", text: "PRIVATE_RESULT" }] } };
+  const image = { type: "image", mimeType: "image/png", data: Buffer.alloc(2300 * 1024, 123).toString("base64") };
+  const shot = { ...small, id: "shot", tool: "Screenshot",
+    result: { content: [{ type: "text", text: "Desktop 1\nFocused Window" }, image] } };
+  const other = { type: "dynamicToolCall", id: "other", tool: "custom", result: "ok" };
+  // A multi-screenshot native page exceeds the relay's normal line buffer.
+  const items = [small, shot, { ...shot, id: "shot-2" }, { ...shot, id: "shot-3" }, other];
+  const older = { ...small, id: "old", tool: "x".repeat(159) + "😀", server: "s".repeat(9000),
+    status: "f".repeat(9000), error: { message: "PRIVATE_ERROR" } };
+  const alias = { type: "mcp_tool_call", id: "alias", server_name: "Windows", tool_name: "Scroll", arguments: "PRIVATE_ARGS" };
+  const dynamic = { type: "dynamicToolCall", id: "qualified", tool: "mcp__Windows__ControlStatus", result: "PRIVATE_RESULT" };
+  const f = fixture({ respond: ({ method, params }) => {
+    if (method === "thread/read") return { thread: { id: "t" } };
+    if (method === "thread/turns/list") return { data: [{ id: "u", status: "completed", items: [] }] };
+    if (method !== "thread/items/list") return;
+    const row = item => ({ turnId: "u", item });
+    if (!params.turnId) return params.cursor === "older"
+      ? { data: [row(dynamic), row(alias), row(older)] }
+      : { data: items.toReversed().map(row), nextCursor: "older" };
+    const index = params.cursor ? items.findIndex(item => item.id === params.cursor.itemId) : -1;
+    const item = items[index + (params.sortDirection === "desc" ? -1 : 1)];
+    return { data: item ? [row(item)] : [] };
+  } });
+  async function rpc(id, method, params) {
+    f.bridge.writeInput(JSON.stringify({ id, method: "codexRemote/history/" + method, params: { threadId: "t", ...params } }) + "\n");
+    const message = await responseFor(f, id);
+    assert(!message.error, JSON.stringify(message.error));
+    f.visible.length = 0;
+    return message.result;
+  }
+  try {
+    const live = ["item/started", "item/completed"].map((method, index) => JSON.stringify({
+      method, params: { threadId: "t", turnId: "u", item: index ? shot : { ...shot, result: null, status: "inProgress" } },
+    }) + "\n").join("");
+    f.bridge.writeOutput(live);
+    assert.equal(Buffer.concat(f.visible).toString(), live);
+    f.visible.length = 0;
+
+    const { initialTurnsPage } = await rpc(610, "open", { readOnly: true });
+    assert(Buffer.byteLength(JSON.stringify(initialTurnsPage)) < 4096);
+    const previews = initialTurnsPage.data[0].items;
+    assert.deepEqual(previews, items.map(item => item === other ? other : {
+      type: "codexRemoteDeferred", previewKind: "mcpToolCall", id: item.id,
+      server: "Windows", title: item.tool, tool: item.tool, status: item.status, codexRemoteDetailsItemId: item.id,
+    }));
+    const page = await rpc(611, "page", { cursor: initialTurnsPage.nextCursor });
+    assert(!JSON.stringify(page).includes("PRIVATE_"));
+    const [old, scroll, control] = page.data[0].items;
+    assert.equal(old.tool, "x".repeat(159));
+    assert.equal(old.server, "s".repeat(160));
+    assert.equal(old.status, "f".repeat(64));
+    assert.equal(old.codexRemoteDetailsItemId, older.id);
+    for (const [preview, tool] of [[scroll, "Scroll"], [control, "ControlStatus"]]) {
+      assert.equal(preview.previewKind, "mcpToolCall");
+      assert.equal(preview.server, "Windows");
+      assert.equal(preview.tool, tool);
+      assert.equal(preview.codexRemoteDetailsItemId, preview.id);
+    }
+    for (const index of [0, 1]) {
+      const detail = await rpc(612 + index, "item", { turnId: "u", itemId: previews[index].codexRemoteDetailsItemId });
+      assert.deepEqual(detail.data[0].items[0], items[index]);
+    }
+  } finally { f.bridge.close(); }
+});
+
 test("large file edits keep their kind and count in the bounded preview", async () => {
   const item = { type: "fileChange", id: "edit", status: "completed",
     changes: [{ path: "sample.txt", diff: "example".repeat(1024) }] };

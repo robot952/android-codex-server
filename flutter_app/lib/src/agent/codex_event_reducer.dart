@@ -140,27 +140,25 @@ AppUiState reduceCodexNotification(
       );
       if (!appliesToActive) return next;
       final activeId = activeThreadId ?? threadId;
-      final currentTiming = next.turnTiming;
-      final timing = activeId.isEmpty
-          ? currentTiming
-          : currentTiming?.threadId == activeId &&
-                currentTiming?.completedAtMillis == null
-          ? currentTiming!.copyWith(
-              turnId: resolvedTurnId.isEmpty
-                  ? currentTiming.turnId
-                  : resolvedTurnId,
-            )
-          : TurnTiming(
-              threadId: activeId,
-              turnId: resolvedTurnId.isEmpty ? null : resolvedTurnId,
-              startedAtMillis: now,
-            );
+      final timing = _startTiming(
+        next.turnTiming,
+        activeId,
+        resolvedTurnId,
+        now,
+      );
+      final reported = _string(turn, const [
+        'effort',
+        'reasoningEffort',
+        'reasoning_effort',
+      ]);
       next = next.copyWith(
         activeTurnId: resolvedTurnId.isEmpty
             ? next.activeTurnId
             : resolvedTurnId,
         running: true,
-        turnTiming: timing,
+        turnTiming: reported == 'persistent'
+            ? timing?.copyWith(effort: reported)
+            : timing,
       );
       return next;
 
@@ -383,6 +381,11 @@ AppUiState reduceCodexNotification(
       }
       var entry = CodexPayloadParser.parseItem(item, turnId: _turnId(params));
       if (entry == null) return state;
+      if (entry.toolServer.isNotEmpty && entry.status.isEmpty) {
+        entry = entry.copyWith(
+          status: method == 'item/started' ? 'inProgress' : 'completed',
+        );
+      }
       if (entry.kind == TimelineKind.command &&
           method == 'item/completed' &&
           entry.status.trim().isEmpty) {
@@ -408,6 +411,34 @@ AppUiState reduceCodexNotification(
       // turn/completed after this item; only explicit lifecycle events may
       // clear the running state.
       return state.copyWith(timeline: timeline);
+
+    case 'item/mcpToolCall/progress':
+      if (!appliesToActive || isLateSettledEvent()) return state;
+      final id = _string(params, const ['itemId', 'item_id']);
+      final turn = _turnId(params);
+      if (id.isEmpty || turn.isEmpty) return state;
+      final index = state.timeline.lastIndexWhere(
+        (row) =>
+            row.kind == TimelineKind.tool &&
+            row.toolServer.isNotEmpty &&
+            row.turnId == turn &&
+            row.id == id &&
+            !_isTerminalCommandStatus(row.status) &&
+            !_isTerminalCommandStatus(row.turnStatus),
+      );
+      if (index == -1) {
+        return state;
+      }
+      final message = mcpProgressPreview(params['message']);
+      if (message.isEmpty || message == state.timeline[index].output) {
+        return state;
+      }
+      final timeline = List.of(state.timeline);
+      timeline[index] = timeline[index].copyWith(
+        output: message,
+        status: 'inProgress',
+      );
+      return state.copyWith(timeline: List.unmodifiable(timeline));
 
     case 'item/agentMessage/delta':
       if (!appliesToActive) return state;
@@ -896,6 +927,16 @@ TimelineEntry mergeCodexTimelineEntry(
       previous.kind == TimelineKind.command &&
       incoming.kind == TimelineKind.command &&
       previous.id == incoming.id;
+  final sameMcp =
+      sameTurn &&
+      previous.id == incoming.id &&
+      previous.toolServer.isNotEmpty &&
+      incoming.toolServer.isNotEmpty;
+  if (sameMcp &&
+      _isTerminalCommandStatus(previous.status) &&
+      _isActiveCommandStatus(incoming.status)) {
+    return previous;
+  }
   final mergedStatus =
       previous.kind == TimelineKind.subAgent &&
           _isTerminalSubAgentStatus(previous.status) &&
@@ -916,7 +957,18 @@ TimelineEntry mergeCodexTimelineEntry(
       : incoming.status;
   return incoming.copyWith(
     agentMessagePhase: phase,
-    title: incoming.title.isEmpty ? previous.title : incoming.title,
+    title: incoming.title.isEmpty || (sameMcp && incoming.title == '工具调用')
+        ? previous.title
+        : incoming.title,
+    toolServer: sameMcp && incoming.toolServer == 'MCP'
+        ? previous.toolServer
+        : incoming.toolServer,
+    toolArguments: sameMcp && incoming.toolArguments.isEmpty
+        ? previous.toolArguments
+        : incoming.toolArguments,
+    toolImageDataUris: sameMcp && incoming.toolImageDataUris.isEmpty
+        ? previous.toolImageDataUris
+        : incoming.toolImageDataUris,
     text: incoming.text.isEmpty ? previous.text : incoming.text,
     status: mergedStatus,
     command: incoming.command.isEmpty ? previous.command : incoming.command,
@@ -926,7 +978,11 @@ TimelineEntry mergeCodexTimelineEntry(
             ? previous.commandAction
             : null),
     cwd: incoming.cwd.isEmpty ? previous.cwd : incoming.cwd,
-    output: incoming.output.isEmpty ? previous.output : incoming.output,
+    output: sameMcp && _isTerminalCommandStatus(mergedStatus)
+        ? ''
+        : incoming.output.isEmpty
+        ? previous.output
+        : incoming.output,
     changes: incoming.changes.isEmpty ? previous.changes : incoming.changes,
     attachments: incoming.attachments.isEmpty
         ? previous.attachments
@@ -1173,12 +1229,23 @@ TurnTiming? _startTiming(
   int now,
 ) {
   if (threadId.isEmpty) return current;
-  if (current?.threadId == threadId && current?.completedAtMillis == null) {
-    return current!.copyWith(
-      turnId: turnId?.isEmpty == true ? current.turnId : turnId,
+  if (current != null &&
+      current.threadId == threadId &&
+      current.completedAtMillis == null &&
+      (turnId == null ||
+          turnId.isEmpty ||
+          current.turnId == null ||
+          current.turnId!.isEmpty ||
+          current.turnId == turnId)) {
+    return current.copyWith(
+      turnId: turnId == null || turnId.isEmpty ? current.turnId : turnId,
     );
   }
-  return TurnTiming(threadId: threadId, turnId: turnId, startedAtMillis: now);
+  return TurnTiming(
+    threadId: threadId,
+    turnId: turnId == '' ? null : turnId,
+    startedAtMillis: now,
+  );
 }
 
 TurnTiming? _completeTiming(

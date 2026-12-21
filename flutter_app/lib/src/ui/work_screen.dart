@@ -13,6 +13,7 @@ import 'package:image_picker/image_picker.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_controller.dart';
+import '../agent/codex_protocol.dart' show codexMaxMcpToolImageBytes;
 import '../domain/conversation_deep_link.dart';
 import '../domain/models.dart';
 import '../platform/local_file_exporter.dart';
@@ -30,6 +31,8 @@ import 'work_content.dart';
 import 'user_input_dialog.dart';
 
 part 'command_timeline.dart';
+part 'mcp_timeline.dart';
+part 'persistent_mode.dart';
 
 typedef _OpenRemoteImage =
     Future<void> Function(String path, {String? fileName});
@@ -367,6 +370,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                   imageLoadingPath: _imageLoadingPath,
                   onOpenRemoteFile: _downloadRemoteFile,
                   onOpenDiff: _openDiff,
+                  onSaveImage: _saveImage,
                   onOpenSubAgent: controller.openSubAgentThread,
                   onRefresh:
                       state.olderTurnsCursor == null ||
@@ -1342,6 +1346,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         TimelineEntryRenderRow(:final entry) => entry.turnId,
         SubAgentTimelineRenderRow(:final entries) => entries.last.turnId,
         CommandTimelineRenderRow(:final entries) => entries.last.turnId,
+        McpTimelineRenderRow(:final entries) => entries.last.turnId,
       };
       if (turnId.isNotEmpty) lastRowByTurn[turnId] = i;
     }
@@ -1762,7 +1767,17 @@ class _ModelSelectionSheet extends ConsumerWidget {
                       },
                     ),
             ),
-            if (efforts.isNotEmpty) ...[
+            if (state.activeAgent == AgentKind.codex &&
+                selected != null &&
+                efforts.contains('persistent') &&
+                efforts.length > 1)
+              _EffortPicker(
+                model: selected,
+                efforts: efforts,
+                value: state.selectedEffort,
+                onChanged: controller.selectThreadEffort,
+              )
+            else if (efforts.isNotEmpty) ...[
               const Divider(height: 1, color: codexBorder),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 10, 20, 7),
@@ -2761,6 +2776,7 @@ class _Transcript extends StatelessWidget {
     required this.imageLoadingPath,
     required this.onOpenRemoteFile,
     required this.onOpenDiff,
+    required this.onSaveImage,
     required this.onOpenSubAgent,
     required this.onRefresh,
     required this.onRefreshStart,
@@ -2793,6 +2809,7 @@ class _Transcript extends StatelessWidget {
   final String? imageLoadingPath;
   final Future<void> Function(String path) onOpenRemoteFile;
   final ValueChanged<FileChange> onOpenDiff;
+  final _SaveMcpImage onSaveImage;
   final void Function(String threadId, String agentName) onOpenSubAgent;
   final Future<void> Function()? onRefresh;
   final VoidCallback onRefreshStart;
@@ -2841,6 +2858,11 @@ class _Transcript extends StatelessWidget {
                 !state.running,
             onReview: onReview,
             onRollback: onRollback,
+            onTextSelectionChanged: onTextSelectionChanged,
+          ),
+          McpTimelineRenderRow(:final entries) => _McpTimelineGroup(
+            entries: entries,
+            onSaveImage: onSaveImage,
             onTextSelectionChanged: onTextSelectionChanged,
           ),
           CommandTimelineRenderRow(:final entries) => _CommandTimelineGroup(
@@ -2912,13 +2934,8 @@ class _Transcript extends StatelessWidget {
       trailingItems.add(
         _TurnTimingFooter(
           key: const ValueKey('turn-timing-footer'),
-          running: state.running,
+          state: state,
           timing: timing,
-          profileId: state.selectedProfileId ?? '',
-          agent: state.activeAgent,
-          provider: state.activeThread?.modelProvider ?? '',
-          threadId: threadId ?? '',
-          turnId: state.activeTurnId ?? timing?.turnId ?? '',
         ),
       );
     }
@@ -4273,25 +4290,24 @@ class _ReviewTimelineCard extends StatelessWidget {
   );
 }
 
+RequestUsageSummary _usageSummary(AppUiState state) => RequestUsageSummary(
+  profileId: state.selectedProfileId ?? '',
+  agent: state.activeAgent,
+  provider: state.activeThread?.modelProvider ?? '',
+  threadId: state.activeThread?.id ?? '',
+  turnId: state.activeTurnId ?? state.turnTiming?.turnId ?? '',
+);
+
 class _TurnTimingFooter extends StatefulWidget {
   const _TurnTimingFooter({
     super.key,
-    required this.running,
+    required this.state,
     required this.timing,
-    required this.profileId,
-    required this.agent,
-    required this.provider,
-    required this.threadId,
-    required this.turnId,
   });
 
-  final bool running;
+  final AppUiState state;
   final TurnTiming? timing;
-  final String profileId;
-  final AgentKind agent;
-  final String provider;
-  final String threadId;
-  final String turnId;
+  bool get running => state.running;
 
   @override
   State<_TurnTimingFooter> createState() => _TurnTimingFooterState();
@@ -4341,6 +4357,9 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
       final elapsed = timing == null
           ? null
           : _formatTurnElapsed(timing.startedAtMillis, _nowMillis);
+      if (_isPersistentTurn(widget.state)) {
+        return _PersistentWorking(elapsed: elapsed!);
+      }
       return Semantics(
         label: elapsed == null ? '正在处理' : '正在处理，已运行 $elapsed',
         child: LayoutBuilder(
@@ -4367,15 +4386,7 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
                 ),
               ),
               const SizedBox(width: 8),
-              Expanded(
-                child: RequestUsageSummary(
-                  profileId: widget.profileId,
-                  agent: widget.agent,
-                  provider: widget.provider,
-                  threadId: widget.threadId,
-                  turnId: widget.turnId,
-                ),
-              ),
+              Expanded(child: _usageSummary(widget.state)),
             ],
           ),
         ),
@@ -4764,7 +4775,7 @@ _CommandStatus? _commandStatus(String raw) {
     'completed' ||
     'complete' ||
     'done' => const _CommandStatus('完成', codexGreen),
-    'failed' || 'error' => const _CommandStatus('失败', codexRed),
+    'failed' || 'error' || 'errored' => const _CommandStatus('失败', codexRed),
     'declined' || 'rejected' => const _CommandStatus('已拒绝', codexRed),
     'inprogress' ||
     'in_progress' ||
@@ -5125,8 +5136,10 @@ class _RemoteImageDialog extends StatefulWidget {
     required this.fileName,
     required this.bytes,
     required this.onSave,
+    this.canReload = true,
   });
 
+  final bool canReload;
   final String path;
   final String? fileName;
   final Uint8List bytes;
@@ -5262,13 +5275,14 @@ class _RemoteImageDialogState extends State<_RemoteImageDialog> {
                   style: const TextStyle(color: Colors.white),
                 ),
               ),
-              IconButton(
-                tooltip: '重新加载图片',
-                onPressed: _saving
-                    ? null
-                    : () => Navigator.of(context).pop(true),
-                icon: const Icon(Icons.refresh, color: Colors.white),
-              ),
+              if (widget.canReload)
+                IconButton(
+                  tooltip: '重新加载图片',
+                  onPressed: _saving
+                      ? null
+                      : () => Navigator.of(context).pop(true),
+                  icon: const Icon(Icons.refresh, color: Colors.white),
+                ),
               IconButton(
                 tooltip: '关闭图片',
                 onPressed: _saving ? null : () => Navigator.of(context).pop(),
@@ -5944,6 +5958,10 @@ class _Composer extends StatelessWidget {
         ? _workAmber
         : codexMuted;
     final selectedModel = selectedAgentModel(state.models, state.selectedModel);
+    final persistentEffortSelected =
+        state.activeAgent == AgentKind.codex &&
+        state.selectedEffort == 'persistent' &&
+        selectedModel?.efforts.contains('persistent') == true;
     final profile = state.profiles
         .where((candidate) => candidate.id == state.selectedProfileId)
         .firstOrNull;
@@ -6322,21 +6340,37 @@ class _Composer extends StatelessWidget {
                                         child: FittedBox(
                                           fit: BoxFit.scaleDown,
                                           alignment: Alignment.centerRight,
-                                          child: Text(
-                                            modelSelectionLabel(
-                                              state.models,
-                                              state.selectedModel,
-                                              state.selectedEffort,
-                                            ),
-                                            key: const Key(
-                                              'composer-model-label',
-                                            ),
-                                            maxLines: 1,
-                                            softWrap: false,
-                                            textAlign: TextAlign.right,
-                                            style: Theme.of(
-                                              context,
-                                            ).textTheme.bodySmall,
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              if (persistentEffortSelected) ...[
+                                                const Tooltip(
+                                                  message: '持续模式',
+                                                  child: Icon(
+                                                    Icons.all_inclusive,
+                                                    size: 15,
+                                                    color: _persistentAccent,
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 3),
+                                              ],
+                                              Text(
+                                                modelSelectionLabel(
+                                                  state.models,
+                                                  state.selectedModel,
+                                                  state.selectedEffort,
+                                                ),
+                                                key: const Key(
+                                                  'composer-model-label',
+                                                ),
+                                                maxLines: 1,
+                                                softWrap: false,
+                                                textAlign: TextAlign.right,
+                                                style: Theme.of(
+                                                  context,
+                                                ).textTheme.bodySmall,
+                                              ),
+                                            ],
                                           ),
                                         ),
                                       ),

@@ -8,6 +8,7 @@ const int maxHiddenModelIds = 500;
 const int maxManagedModelIds = 512;
 const String openCodeManagedProviderId = 'custom-api';
 const String openCodeLegacyManagedProviderId = 'codex-remote';
+
 /// Claude Code CLI 自己的写法，表示子 Agent 跟随主模型。
 /// 必须显式下发：bridge 在不传该参数时会回落到服务端默认子模型。
 const String inheritSubagentModel = 'inherit';
@@ -109,6 +110,27 @@ List<String> effectiveReasoningEfforts(AgentModel? model, AgentKind agent) {
       : standardReasoningEfforts(agent);
 }
 
+/// 持续模式只能由当前模型显式提供。目录尚未到达时保留存储中的偏好，
+/// 但暂不选择或发送它。其他档位沿用旧版运行时的兼容逻辑。
+String? codexEffortForModel(
+  List<AgentModel> models,
+  String? modelId,
+  String? effort,
+) {
+  if (effort?.trim().toLowerCase() != 'persistent') return effort;
+  final id = modelId?.trim() ?? '';
+  if (id.isEmpty) return null;
+  for (final model in models) {
+    if (model.id.trim() != id && _agentModelIdentity(model) != id) continue;
+    if (model.efforts.contains('persistent')) return 'persistent';
+    final fallback = model.defaultEffort.trim();
+    return fallback.isEmpty || fallback.toLowerCase() == 'persistent'
+        ? null
+        : fallback;
+  }
+  return null;
+}
+
 bool isValidCustomModelDisplayName(String value) {
   final displayName = value.trim();
   return displayName.length <= maxCustomModelNameChars &&
@@ -122,6 +144,9 @@ ResolvedModelSelection resolveModelSelection(
   AgentKind? agent,
 }) {
   final preferred = preferredModel.trim();
+  final requestedEffort = agent == AgentKind.codex
+      ? codexEffortForModel(models, preferred, preferredEffort.trim()) ?? ''
+      : preferredEffort.trim();
   AgentModel? selected;
   for (final model in models) {
     if (_agentModelIdentity(model) == preferred ||
@@ -139,7 +164,6 @@ ResolvedModelSelection resolveModelSelection(
       (agent == AgentKind.claudeCode ||
           models.isEmpty ||
           preferred.contains('/'))) {
-    final requestedEffort = preferredEffort.trim();
     return ResolvedModelSelection(
       model: preferred,
       effort: requestedEffort.isEmpty ? null : requestedEffort,
@@ -156,7 +180,6 @@ ResolvedModelSelection resolveModelSelection(
   selected ??= models.isEmpty ? null : models.first;
   if (selected == null) return const ResolvedModelSelection();
 
-  final requestedEffort = preferredEffort.trim();
   // Claude Code 的档位由 CLI 校验，模型目录没有元数据不代表不能设置，因此对
   // 该 Agent 不再按 selected.efforts 丢弃用户选过的档位。
   final effort =
@@ -170,7 +193,9 @@ ResolvedModelSelection resolveModelSelection(
       : selected.defaultEffort.trim();
   return ResolvedModelSelection(
     model: _agentModelIdentity(selected),
-    effort: effort,
+    effort: agent == AgentKind.codex
+        ? codexEffortForModel(models, _agentModelIdentity(selected), effort)
+        : effort,
   );
 }
 

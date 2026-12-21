@@ -254,6 +254,36 @@ void main() {
       expect(initialized.encodeLine(), endsWith('\n'));
     });
 
+    test('preserves per-model persistent support through turn/start', () {
+      final models = CodexPayloadParser.parseModels({
+        'data': [
+          {
+            'id': 'catalog-a',
+            'model': 'astra',
+            'supportedReasoningEfforts': [
+              {'reasoningEffort': 'ultra'},
+              {'reasoningEffort': 'persistent'},
+            ],
+          },
+          {
+            'id': 'catalog-b',
+            'efforts': ['high'],
+          },
+        ],
+      });
+      expect(models.first.efforts, ['ultra', 'persistent']);
+      expect(models.last.efforts, ['high']);
+      final turn = CodexProtocolSession().beginGeneration().turnStart(
+        threadId: 'thread',
+        text: 'Verify a change',
+        model: models.first.model,
+        effort: models.first.efforts.last,
+      );
+      expect(turn.method, 'turn/start');
+      expect(turn.params['model'], 'astra');
+      expect(turn.params['effort'], 'persistent');
+    });
+
     test('encodes a provider filter for thread listings', () {
       final generation = CodexProtocolSession().beginGeneration();
       final request = generation.threadList(modelProviders: const ['relay']);
@@ -413,6 +443,17 @@ void main() {
       expect(numeric.id, const CodexRequestId.number(7));
       expect(textual.id, const CodexRequestId.string('7'));
       expect(numeric.id, isNot(textual.id));
+    });
+
+    test('recognizes MCP progress for live tool updates', () {
+      final message =
+          decoder.decodeLine(
+                '{"method":"item/mcpToolCall/progress","params":{"itemId":"call"}}',
+                generation: 4,
+              )
+              as CodexRpcNotification;
+      expect(message.isKnown, isTrue);
+      expect(message.params['itemId'], 'call');
     });
 
     test('keeps unknown notifications without throwing', () {
@@ -1125,6 +1166,217 @@ void main() {
       );
     }
 
+    group('MCP timeline payloads', () {
+      TimelineEntry parse(Map<String, Object?> fields) =>
+          CodexPayloadParser.parseItem({
+            'id': 'call',
+            'type': 'mcpToolCall',
+            'server': 'Windows',
+            'tool': 'Screenshot',
+            ...fields,
+          }, turnId: 'turn')!;
+
+      test('preserves text, structured results and separate image blocks', () {
+        final row = parse({
+          'status': 'completed',
+          'arguments': {
+            'window': 2,
+            'auth': {'apiKey': 'omit-me'},
+          },
+          'result': {
+            'content': [
+              {'type': 'text', 'text': 'Desktop 1'},
+              {'type': 'image', 'mimeType': 'image/png', 'data': 'YWJjZA=='},
+              {'type': 'text', 'text': 'Focused window'},
+            ],
+            'structuredContent': {'height': 100},
+            '_meta': {'extra': 'omit-me'},
+          },
+        });
+        expect(row.kind, TimelineKind.tool);
+        expect(row.title, 'Screenshot');
+        expect(row.toolServer, 'Windows');
+        expect(row.toolArguments, contains('window: 2'));
+        expect(row.toolArguments, isNot(contains('omit-me')));
+        expect(row.text, 'Desktop 1\n\nFocused window\n\n{height: 100}');
+        expect(row.toolImageDataUris, ['data:image/png;base64,YWJjZA==']);
+      });
+
+      test(
+        'keeps projected calls identifiable without loading their payloads',
+        () {
+          final preview = parse({
+            'type': 'codexRemoteDeferred',
+            'previewKind': 'mcpToolCall',
+            'codexRemoteDetailsItemId': 'native-call',
+            'arguments': {'ignored': true},
+            'result': 'ignored',
+            'status': 'completed',
+          });
+          expect(preview.detailsItemId, 'native-call');
+          expect(preview.toolServer, 'Windows');
+          expect(preview.title, 'Screenshot');
+          expect(preview.text, isEmpty);
+          expect(preview.toolArguments, isEmpty);
+          expect(preview.status, 'completed');
+          final old = parse({
+            'type': 'codexRemoteDeferred',
+            'previewKind': 'tool',
+            'title': 'legacy',
+            'codexRemoteDetailsItemId': 'legacy',
+          });
+          expect(old.toolServer, isEmpty);
+          expect(old.title, 'legacy');
+        },
+      );
+
+      test(
+        'maps bridge, snake case and dynamic calls without changing ordinary tools',
+        () {
+          final bridge = parse({
+            'tool': 'Windows · Click',
+            'arguments': '{"x":100,"Authorization":"Bearer omit-me"}',
+            'result': 'clicked',
+          });
+          expect(bridge.title, 'Click');
+          expect(bridge.toolArguments, contains('x: 100'));
+          expect(bridge.toolArguments, isNot(contains('omit-me')));
+          expect(bridge.text, 'clicked');
+          final snake = parse({
+            'type': 'mcp_tool_call',
+            'server': null,
+            'server_name': 'screen',
+            'tool': null,
+            'tool_name': 'ControlStatus',
+            'result': {
+              'structured_content': {'active': true},
+            },
+          });
+          expect(snake.title, 'ControlStatus');
+          expect(snake.toolServer, 'screen');
+          expect(snake.text, '{active: true}');
+          final dynamicCall = parse({
+            'type': 'dynamicToolCall',
+            'server': null,
+            'tool': 'mcp__desktop__Capture__Region',
+            'contentItems': [
+              {'type': 'outputText', 'text': 'captured'},
+              {
+                'type': 'outputImage',
+                'imageUrl': 'data:image/jpeg;base64,YWJj',
+              },
+            ],
+          });
+          expect(dynamicCall.toolServer, 'desktop');
+          expect(dynamicCall.title, 'Capture__Region');
+          expect(dynamicCall.text, 'captured');
+          expect(dynamicCall.toolImageDataUris, [
+            'data:image/jpeg;base64,YWJj',
+          ]);
+          expect(parse({'server': null}).toolServer, 'MCP');
+          expect(
+            parse({'type': 'dynamicToolCall', 'server': null}).toolServer,
+            isEmpty,
+          );
+        },
+      );
+
+      test(
+        'shows a failure instead of leaking nested metadata or bearer values',
+        () {
+          final row = parse({
+            'status': 'completed',
+            'error': {
+              'message': 'Not allowed. Bearer omit-me',
+              'other': 'omit-me',
+            },
+            'result': {
+              'content': [
+                {'type': 'text', 'text': 'Try again'},
+              ],
+            },
+          });
+          expect(row.status, 'failed');
+          expect(row.text, contains('Not allowed'));
+          expect(row.text, contains('Try again'));
+          expect(row.text, isNot(contains('omit-me')));
+          expect(
+            parse({
+              'result': {'isError': true},
+            }).status,
+            'failed',
+          );
+          final nested = parse({
+            'result': {
+              'error': {'message': 'no window'},
+            },
+          });
+          expect(nested.status, 'failed');
+          expect(nested.text, '错误：no window');
+        },
+      );
+
+      test(
+        'keeps invalid, extra or oversized images out of the text fallback',
+        () {
+          final png = {
+            'type': 'image',
+            'mime_type': 'image/png',
+            'data': 'YWJj',
+          };
+          final row = parse({
+            'result': {
+              'content': [
+                {...png, 'mime_type': 'image/svg+xml'},
+                {...png, 'data': '!!!!'},
+                {
+                  ...png,
+                  'data': 'A' * ((codexMaxMcpToolImageBytes ~/ 3 + 1) * 4),
+                },
+                png,
+                png,
+                png,
+              ],
+            },
+          });
+          expect(
+            row.toolImageDataUris,
+            List.filled(2, 'data:image/png;base64,YWJj'),
+          );
+          expect(row.text, contains('已省略'));
+          expect(row.text.length, lessThan(100));
+          expect(row.text, isNot(contains('YWJj')));
+          final invalid = parse({
+            'result': [
+              {...png, 'data': 'bad!'},
+            ],
+          });
+          expect(invalid.toolImageDataUris, isEmpty);
+          expect(invalid.text, isNot(contains('bad!')));
+          final binary = 'YWJj' * 256;
+          final serialized = parse({
+            'result': jsonEncode({...png, 'data': binary}),
+          });
+          expect(serialized.text, isNot(contains(binary)));
+        },
+      );
+
+      test('bounds the combined output and the argument preview', () {
+        final row = parse({
+          'arguments': {'value': 'a' * (codexMaxMetadataPreviewChars + 1)},
+          'result': {
+            'content': List.filled(20, {'type': 'text', 'text': 'b' * 20000}),
+          },
+        });
+        expect(
+          row.toolArguments.length,
+          lessThanOrEqualTo(codexMaxMetadataPreviewChars),
+        );
+        expect(row.text.length, lessThanOrEqualTo(codexMaxTimelineTextChars));
+        expect(row.text, endsWith(codexTextTruncationMarker));
+      });
+    });
+
     test('normalizes web search items without exposing result metadata', () {
       final formal = CodexPayloadParser.parseItem(<String, Object?>{
         'id': 'search-1',
@@ -1135,6 +1387,8 @@ void main() {
         'id': 'tool-1',
         'type': 'mcpToolCall',
         'tool': 'web_search_preview',
+        'server': 'integration',
+        'arguments': {'internal': true},
         'result': <Object?>[
           <String, Object?>{
             'type': 'text_result',
@@ -1152,6 +1406,9 @@ void main() {
       expect(formal?.status, 'completed');
       expect(tool?.kind, TimelineKind.tool);
       expect(tool?.title, '网页搜索');
+      expect(tool?.toolServer, isEmpty);
+      expect(tool?.toolArguments, isEmpty);
+      expect(tool?.toolImageDataUris, isEmpty);
       expect(tool?.text, '已完成网页搜索');
       expect(tool?.text, isNot(contains('ref_id')));
       expect(tool?.text, isNot(contains('snippet')));

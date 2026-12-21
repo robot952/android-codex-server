@@ -400,9 +400,15 @@ int _snapshotWeight(ThreadSessionSnapshot snapshot, int limit) {
         entry.turnStatus.length +
         entry.agentMessagePhase.length +
         entry.detailsItemId.length +
+        entry.toolServer.length +
+        entry.toolArguments.length +
         entry.subAgentPath.length +
         entry.subAgentThreadId.length +
         entry.subAgentActivity.length;
+    for (final image in entry.toolImageDataUris) {
+      weight += image.length + 3;
+      if (weight > limit) return weight;
+    }
     for (final text in entry.reasoningSummary.followedBy(
       entry.reasoningContent,
     )) {
@@ -589,6 +595,11 @@ Map<String, Object?> _snapshotJson(ThreadSessionSnapshot snapshot) => {
           'turnStatus': entry.turnStatus,
           'agentMessagePhase': entry.agentMessagePhase,
           'detailsItemId': entry.detailsItemId,
+          if (entry.toolServer.isNotEmpty) 'toolServer': entry.toolServer,
+          if (entry.toolArguments.isNotEmpty)
+            'toolArguments': entry.toolArguments,
+          if (entry.toolImageDataUris.isNotEmpty)
+            'toolImages': entry.toolImageDataUris,
           'subAgentPath': entry.subAgentPath,
           'subAgentThreadId': entry.subAgentThreadId,
           'subAgentActivity': entry.subAgentActivity,
@@ -695,6 +706,10 @@ ThreadSessionSnapshot _snapshotFromJson(Map<String, dynamic> value) {
             turnStatus: v['turnStatus'] as String? ?? '',
             agentMessagePhase: v['agentMessagePhase'] as String? ?? '',
             detailsItemId: v['detailsItemId'] as String? ?? '',
+            toolServer: v['toolServer'] as String? ?? '',
+            toolArguments: v['toolArguments'] as String? ?? '',
+            toolImageDataUris:
+                (v['toolImages'] as List?)?.cast<String>() ?? const [],
             subAgentPath: v['subAgentPath'] as String,
             subAgentThreadId: v['subAgentThreadId'] as String,
             subAgentActivity: v['subAgentActivity'] as String,

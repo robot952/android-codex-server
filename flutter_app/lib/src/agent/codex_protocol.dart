@@ -13,6 +13,10 @@ const int codexMaxMetadataPreviewChars = 16 * 1024;
 const int codexMaxAggregateDiffChars = codexMaxDiffChars;
 const int codexMaxTimelineMetadataChars = codexMaxMetadataPreviewChars;
 
+const int _maxMcpToolImages = 2;
+// Combined decoded size per call. The UI only decodes an expanded image.
+const int codexMaxMcpToolImageBytes = 4 * 1024 * 1024;
+
 const int _maxPayloadListItems = 1024;
 const int _maxObjectEntries = 512;
 const int _maxThreadListItems = 1024;
@@ -390,6 +394,7 @@ const Set<String> codexKnownNotificationMethods = <String>{
   'item/reasoning/summaryTextDelta',
   'item/reasoning/textDelta',
   'item/commandExecution/outputDelta',
+  'item/mcpToolCall/progress',
   'item/fileChange/patchUpdated',
   'item/plan/delta',
 };
@@ -1662,6 +1667,14 @@ abstract final class CodexPayloadParser {
       );
     }
     if (type == 'codexRemoteDeferred') {
+      if (item['previewKind'] == 'mcpToolCall') {
+        return _parseToolItem(
+          item: item,
+          id: id,
+          turnId: boundedTurnId,
+          deferredMcp: true,
+        );
+      }
       return TimelineEntry(
         id: id,
         kind: switch (item['previewKind']) {
@@ -1792,8 +1805,18 @@ abstract final class CodexPayloadParser {
         status: _firstString(item, const <String>['status']),
         turnId: boundedTurnId,
       ),
-      'mcpToolCall' || 'dynamicToolCall' || 'collabAgentToolCall' =>
-        _parseToolItem(item: item, id: id, turnId: boundedTurnId),
+      'mcpToolCall' ||
+      'mcp_tool_call' ||
+      'mcpCall' ||
+      'mcp_call' ||
+      'mcp' ||
+      'dynamicToolCall' ||
+      'dynamic_tool_call' ||
+      'collabAgentToolCall' => _parseToolItem(
+        item: item,
+        id: id,
+        turnId: boundedTurnId,
+      ),
       _ =>
         _isWebSearchItem(item)
             ? _parseToolItem(item: item, id: id, turnId: boundedTurnId)
@@ -1953,19 +1976,285 @@ TimelineEntry _parseToolItem({
   required Map<String, Object?> item,
   required String id,
   required String turnId,
+  bool deferredMcp = false,
 }) {
-  final isWebSearch = _isWebSearchItem(item);
-  final tool = _firstString(item, const <String>['tool', 'name'], marker: '');
-  final status = _firstString(item, const <String>['status'], marker: '');
+  final type = item['type'];
+  final status = _wireType(item['status']);
+  final detailsId = _firstString(item, const [
+    'codexRemoteDetailsItemId',
+  ], marker: '');
+  // Search results have their own display policy. Do not render their raw
+  // content, arguments or images even when the caller is an MCP server.
+  if (_isWebSearchItem(item)) {
+    return TimelineEntry(
+      id: id,
+      kind: TimelineKind.tool,
+      title: '网页搜索',
+      text: _webSearchQuery(item),
+      status: status.isEmpty ? 'completed' : status,
+      turnId: turnId,
+      detailsItemId: detailsId,
+    );
+  }
+  var tool = _firstString(
+    item,
+    const ['tool', 'toolName', 'tool_name', 'name', 'title'],
+    maxChars: 256,
+    marker: '',
+  ).trim();
+  var server = _firstString(
+    item,
+    const [
+      'server',
+      'serverName',
+      'server_name',
+      'serverLabel',
+      'server_label',
+    ],
+    maxChars: 160,
+    marker: '',
+  ).trim();
+  final namespace = _firstString(
+    item,
+    const ['namespace'],
+    maxChars: 160,
+    marker: '',
+  );
+  final prefix = _mcpToolName.firstMatch(tool);
+  final dynamicTool = type == 'dynamicToolCall' || type == 'dynamic_tool_call';
+  final mcp =
+      deferredMcp ||
+      (type is String && type.startsWith('mcp')) ||
+      (dynamicTool &&
+          (prefix != null ||
+              namespace.startsWith('mcp__') ||
+              namespace == 'mcp' ||
+              server.isNotEmpty));
+  if (!mcp) {
+    return TimelineEntry(
+      id: id,
+      kind: TimelineKind.tool,
+      title: tool.isEmpty ? '工具调用' : tool,
+      text: _jsonPreview(item['result'], maxChars: codexMaxTimelineTextChars),
+      status: status,
+      turnId: turnId,
+    );
+  }
+  if (prefix != null) {
+    if (server.isEmpty) server = prefix[1]!;
+    tool = prefix[2]!;
+  } else if (server.isEmpty && namespace.startsWith('mcp__')) {
+    server = namespace.substring(5);
+  }
+  // The Claude bridge includes the server in the human-readable tool name.
+  if (server.isNotEmpty && tool.startsWith('$server · ')) {
+    tool = tool.substring(server.length + 3);
+  }
+  final result = deferredMcp
+      ? null
+      : item['result'] ??
+            item['contentItems'] ??
+            item['content_items'] ??
+            item['output'] ??
+            item['content'];
+  final rawError = deferredMcp
+      ? null
+      : item['error'] ?? (result is Map ? result['error'] : null);
+  final error = rawError == false || rawError == '' ? null : rawError;
+  final failed =
+      error != null ||
+      item['success'] == false ||
+      (result is Map &&
+          (result['isError'] == true || result['is_error'] == true));
+  final images = <String>[];
+  final text = _mcpResult(result, error, images);
   return TimelineEntry(
     id: id,
-    kind: TimelineKind.tool,
-    title: isWebSearch ? '网页搜索' : (tool.isNotEmpty ? tool : '工具调用'),
-    text: isWebSearch
-        ? _webSearchQuery(item)
-        : _jsonPreview(item['result'], maxChars: codexMaxTimelineTextChars),
-    status: status.isNotEmpty ? status : (isWebSearch ? 'completed' : ''),
     turnId: turnId,
+    kind: TimelineKind.tool,
+    title: tool.isEmpty ? '工具调用' : tool,
+    toolServer: server.isEmpty ? 'MCP' : server,
+    toolArguments: deferredMcp
+        ? ''
+        : _mcpArguments(item['arguments'] ?? item['input']),
+    toolImageDataUris: List.unmodifiable(images),
+    text: text,
+    status: failed ? 'failed' : status,
+    detailsItemId: detailsId,
+  );
+}
+
+final _mcpToolName = RegExp(r'^mcp__(.+?)__(.+)$');
+
+String _mcpArguments(Object? arguments) {
+  if (arguments is String) {
+    // Some bridges send a JSON-encoded object. Apply the same key filtering
+    // as native arguments, and do not show malformed, truncated JSON.
+    if (arguments.length > codexMaxMetadataPreviewChars) return '[参数过长，已省略]';
+    if (arguments.trimLeft().startsWith('{') ||
+        arguments.trimLeft().startsWith('[')) {
+      try {
+        arguments = jsonDecode(arguments);
+      } on FormatException {
+        return '[参数格式不完整，已省略]';
+      }
+    }
+  }
+  if (arguments is Map && arguments.isEmpty) return '';
+  return _mcpPreview(arguments, codexMaxMetadataPreviewChars);
+}
+
+String _mcpResult(Object? value, Object? error, List<String> images) {
+  final result = _asObjectMap(value);
+  final content =
+      result != null &&
+          result.keys.any(
+            const {
+              'content',
+              'structuredContent',
+              'structured_content',
+              'isError',
+              'is_error',
+              '_meta',
+              'error',
+            }.contains,
+          )
+      ? result['content'] ?? result['text']
+      : value;
+  final body = StringBuffer();
+  var remainingBytes = codexMaxMcpToolImageBytes;
+  var omittedImage = false;
+
+  void append(Object? part, {String prefix = ''}) {
+    final remaining = codexMaxTimelineTextChars - body.length;
+    if (remaining <= 0 || part == null) return;
+    final preview = _mcpPreview(part, remaining);
+    if (preview.isEmpty) return;
+    if (body.isNotEmpty) body.write('\n\n');
+    body
+      ..write(prefix)
+      ..write(preview);
+  }
+
+  if (error != null) {
+    final message = error is Map ? error['message'] ?? error['error'] : error;
+    append(message ?? error, prefix: '错误：');
+  }
+  final parts = content is List ? content : [content];
+  for (final raw in parts.take(_maxPayloadListItems)) {
+    final block = _asObjectMap(raw);
+    if (block == null) {
+      append(raw);
+      continue;
+    }
+    final type = block['type'];
+    final resource = _asObjectMap(block['resource']);
+    final source = resource ?? block;
+    final mime = _firstString(source, const [
+      'mimeType',
+      'mime_type',
+    ], maxChars: 64).toLowerCase();
+    if (type == 'image' ||
+        type == 'outputImage' ||
+        type == 'output_image' ||
+        mime.startsWith('image/')) {
+      final image = images.length >= _maxMcpToolImages
+          ? null
+          : _mcpImage(
+              source['data'] ??
+                  source['blob'] ??
+                  source['imageUrl'] ??
+                  source['image_url'],
+              mime,
+              remainingBytes,
+            );
+      if (image == null) {
+        omittedImage = true;
+      } else {
+        images.add(image.uri);
+        remainingBytes -= image.bytes;
+      }
+    } else if (source['text'] is String) {
+      append(source['text']);
+    } else {
+      append(block);
+    }
+  }
+  final structured =
+      result?['structuredContent'] ?? result?['structured_content'];
+  if (structured != null) append(structured);
+  if (omittedImage) append('[部分图片过大、过多或格式不支持，已省略]');
+  if (parts.length > _maxPayloadListItems) append(codexTextTruncationMarker);
+  return _bounded(
+    body.toString(),
+    codexMaxTimelineTextChars,
+    codexTextTruncationMarker,
+  );
+}
+
+final _mcpInvalidBase64 = RegExp(r'[^a-zA-Z0-9+/]');
+const _mcpImageTypes = {'image/png', 'image/jpeg', 'image/webp', 'image/gif'};
+
+({String uri, int bytes})? _mcpImage(
+  Object? data,
+  String mime,
+  int remainingBytes,
+) {
+  if (data is! String ||
+      data.isEmpty ||
+      data.length > (remainingBytes + 2) ~/ 3 * 4 + 64) {
+    return null;
+  }
+  if (data.startsWith('data:')) {
+    final comma = data.indexOf(',');
+    if (comma < 0 ||
+        comma > 64 ||
+        !data.substring(0, comma).endsWith(';base64')) {
+      return null;
+    }
+    mime = data.substring(5, comma - 7).toLowerCase();
+    data = data.substring(comma + 1);
+  }
+  if (!_mcpImageTypes.contains(mime) || data.isEmpty || data.length % 4 != 0) {
+    return null;
+  }
+  final padding = data.endsWith('==')
+      ? 2
+      : data.endsWith('=')
+      ? 1
+      : 0;
+  final bytes = data.length ~/ 4 * 3 - padding;
+  if (bytes > remainingBytes) return null;
+  final firstPadding = _mcpInvalidBase64.firstMatch(data)?.start ?? data.length;
+  if (firstPadding != data.length - padding) return null;
+  return (uri: 'data:$mime;base64,$data', bytes: bytes);
+}
+
+final _mcpPrivateKey = RegExp(
+  r'(password|passphrase|token|authorization|cookie|secret|api[-_]?key|private[-_]?key)$',
+  caseSensitive: false,
+);
+final _mcpInlineData = RegExp(
+  r'''data:[^,;\s]{1,64};base64,[a-z0-9+/=_-]*|"(?:blob|base64|data)"\s*:\s*"[a-z0-9+/=_-]{64,}''',
+  caseSensitive: false,
+);
+final _mcpCredential = RegExp(
+  r'''\bBearer\s+[^\s,;"']+|\bsk-[a-z0-9_-]{16,}|(?:password|passphrase|token|secret|api[-_]?key|authorization|cookie)["']?\s*[:=]\s*(?:"[^"]*|'[^']*|(?:Bearer\s+)?[^\s,;"']+)''',
+  caseSensitive: false,
+);
+
+String mcpProgressPreview(Object? message) =>
+    message is String ? _mcpPreview(message, codexMaxMetadataPreviewChars) : '';
+
+String _mcpPreview(Object? value, int limit) {
+  final text = _jsonPreview(value, maxChars: limit, mcp: true);
+  if (isCodexRawWebSearchPayload(text)) return '[已省略网页搜索元数据]';
+  return _bounded(
+    text
+        .replaceAll(_mcpInlineData, '[已省略二进制内容]')
+        .replaceAll(_mcpCredential, '[已隐藏]'),
+    limit,
+    codexTextTruncationMarker,
   );
 }
 
@@ -1981,7 +2270,12 @@ bool _isWebSearchItem(Map<String, Object?> item) {
   }
   if (type.contains('websearch') || type.contains('web_search')) return true;
   final tool = _normalizedSearchName(
-    _firstString(item, const <String>['tool', 'name'], marker: ''),
+    _firstString(item, const <String>[
+      'tool',
+      'toolName',
+      'tool_name',
+      'name',
+    ], marker: ''),
   );
   if (tool.contains('websearch') || tool.contains('web_search')) return true;
   for (final key in const <String>['result', 'results', 'output', 'content']) {
@@ -2693,6 +2987,7 @@ String mergeSubAgentStatus(String current, String next) {
 String _jsonPreview(
   Object? value, {
   int maxChars = codexMaxMetadataPreviewChars,
+  bool mcp = false,
 }) {
   if (value == null || maxChars <= 0) return '';
   final result = StringBuffer();
@@ -2742,14 +3037,30 @@ String _jsonPreview(
         append('{');
         var index = 0;
         for (final entry in element.entries) {
+          if (mcp && entry.key == '_meta') continue;
           if (index >= 32) {
             append(', ...');
             break;
           }
           if (index > 0) append(', ');
-          append(entry.key.toString());
+          final key = entry.key.toString();
+          append(key);
           append(': ');
-          appendValue(entry.value, depth + 1);
+          if (mcp && _mcpPrivateKey.hasMatch(key)) {
+            append('[已隐藏]');
+          } else if (mcp &&
+              (key == 'blob' ||
+                  key == 'base64' ||
+                  (key == 'data' &&
+                      entry.value is String &&
+                      (element['type'] == 'image' ||
+                          element['type'] == 'audio' ||
+                          element.containsKey('mimeType') ||
+                          element.containsKey('mime_type'))))) {
+            append('[已省略二进制内容]');
+          } else {
+            appendValue(entry.value, depth + 1);
+          }
           index += 1;
         }
         append('}');
