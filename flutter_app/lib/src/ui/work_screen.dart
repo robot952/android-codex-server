@@ -4391,17 +4391,9 @@ class _TurnTimingFooterState extends State<_TurnTimingFooter> {
                   child: _ProcessingStatusText(elapsed: elapsed),
                 ),
               ),
-              if (persistent) ...[
-                const SizedBox(width: 4),
-                Tooltip(
-                  message: '持续模式',
-                  child: Icon(
-                    Icons.all_inclusive,
-                    key: const ValueKey('persistent-turn-indicator'),
-                    size: 16,
-                    color: _persistentAccent,
-                  ),
-                ),
+              if (persistent) ...const [
+                SizedBox(width: 4),
+                Tooltip(message: '持续模式', child: _PersistentTurnIndicator()),
               ],
               const SizedBox(width: 8),
               Expanded(child: _usageSummary(widget.state)),

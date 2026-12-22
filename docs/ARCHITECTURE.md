@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.232+364，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.233+365，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -572,8 +572,9 @@ Work 页面由 Codex、OpenCode 和 Claude Code 共用，具体操作由当前 `
   点按后滑条与按钮合成深紫色条，气泡在条内独立往返，只重绘气泡层，系统关闭动画时静止。
   同一面板再次点按恢复之前的强度，重新打开面板后再退出则回到模型默认普通档。
   持续与普通档共用 `selectedEffort`，旧偏好 `persistent: true` 在读取时迁移为 `effort: "persistent"`。
-  新回合只传一个 effort，排队时记录选择，派发时再次检查模型支持。运行计时旁的淡紫 ∞ 取自已接受回合的
-  `TurnTiming.effort`，不跟随下一条消息的选档变化。模型和 effort 写入持久化的
+  新回合只传一个 effort，排队时记录选择，派发时再次检查模型支持。运行计时旁的 ∞ 取自已接受回合的
+  `TurnTiming.effort`，不跟随下一条消息的选档变化。淡紫高光沿双环连续移动，每两秒一圈，仅重绘图标。
+  系统关闭动画时显示静态淡紫 ∞。输入栏的 ∞ 始终静止。模型和 effort 写入持久化的
   thread preference；模型管理页支持新增、编辑、删除自定义模型，以及隐藏/恢复远端模型。目录按
   profile + Agent 合并远端模型与本地定义，恢复仍标记为 custom 的远端条目以便继续编辑。草稿按同一
   复合键 260 ms 防抖保存并在离开或父子会话切换前 flush；
@@ -1720,6 +1721,7 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
 2. 多台服务器可保存、同时连接和切换，状态、审批、会话和资源不得串台。
 3. 工作目录第一次连接 Agent 后选择一次并记住；仅 SSH 登录不弹，之后不重复打扰。
 4. 输入草稿、模型、思考强度按服务器 + Agent + 会话独立并持久保存；自定义模型管理和远端模型隐藏也按服务器 + Agent 隔离（当前已接入）。
+   持续回合的耗时与 Token 之间保留固定的 ∞，高光沿双环移动，下一回合的选档不改变当前标记。
 5. 后台返回不得自动弹键盘；IME 出现时输入区和消息同步移动（已有 inset/viewport 处理，仍需真机验收）。
    有 SSH/Agent 连接或活动回合时，根页面系统返回只能将任务移到后台；Activity 重建不得销毁 FlutterEngine
    或关闭 SSH。用户从最近任务列表明确划掉 APP 视为退出，会清除后台恢复意图、停止前台服务并销毁缓存引擎，

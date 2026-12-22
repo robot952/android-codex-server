@@ -359,8 +359,7 @@ void main() {
       );
       if (width == 600) {
         expect(persistentIndicator, findsOneWidget);
-        final indicator = tester.widget<Icon>(persistentIndicator);
-        expect(indicator.color, const Color(0xFFDCC3FF));
+        expect(tester.getSize(persistentIndicator), const Size.square(16));
         expect(
           tester.getRect(persistentIndicator).left,
           greaterThan(tester.getRect(find.text('6m 3s')).right),
@@ -378,6 +377,94 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets(
+    'persistent timer follows both loops and respects reduced motion',
+    (tester) async {
+      final manager = ServerConnectionManager();
+      final controller = _LayoutController(_MemoryStore(), manager);
+      addTearDown(manager.close);
+      final usage = RequestUsageController(MemoryRequestUsageStore());
+      await usage.ready;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            appControllerProvider.overrideWith((ref) => controller),
+            requestUsageProvider.overrideWith((ref) => usage),
+          ],
+          child: MaterialApp(
+            theme: buildCodexTheme(),
+            home: const WorkScreen(),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+      final now = DateTime.now().millisecondsSinceEpoch;
+      final timing = TurnTiming(
+        threadId: 'thread',
+        turnId: 'turn',
+        effort: 'persistent',
+        startedAtMillis: now - 3000,
+      );
+      final running = AppUiState(
+        screen: AppScreen.work,
+        activeThread: const AgentThread(id: 'thread', title: '持续模式'),
+        running: true,
+        activeTurnId: 'turn',
+        turnTiming: timing,
+        selectedEffort: 'low',
+      );
+      controller.showState(running);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      final marker = find.byKey(const ValueKey('persistent-turn-indicator'));
+      final bounds = tester.getRect(marker);
+      // Sample a full cycle without assuming where on the path it starts.
+      final samples = <Offset>[];
+      for (var i = 0; i < 8; i++) {
+        expect(
+          marker,
+          paints
+            ..path()
+            ..something((name, args) {
+              if (name != #drawCircle) return false;
+              samples.add(args.first as Offset);
+              return true;
+            }),
+        );
+        expect(tester.getRect(marker), bounds);
+        await tester.pump(const Duration(milliseconds: 250));
+      }
+      final middle = bounds.width / 2;
+      expect(samples.any((p) => p.dx < middle - 3), isTrue);
+      expect(samples.any((p) => p.dx > middle + 3), isTrue);
+      expect(
+        samples.every((p) => (Offset.zero & bounds.size).contains(p)),
+        isTrue,
+      );
+
+      final dispatcher = tester.platformDispatcher;
+      addTearDown(dispatcher.clearAccessibilityFeaturesTestValue);
+      dispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      await tester.pump();
+      expect(marker, paints..path(color: const Color(0xFFDCC3FF)));
+      expect(marker, paintsExactlyCountTimes(#drawCircle, 0));
+      dispatcher.clearAccessibilityFeaturesTestValue();
+      await tester.pump();
+      expect(marker, paints..circle());
+
+      controller.showState(
+        running.copyWith(
+          running: false,
+          activeTurnId: null,
+          turnTiming: timing.copyWith(completedAtMillis: now),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(marker, findsNothing);
+    },
+  );
 
   testWidgets(
     'request metrics appear only while processing without scope leaks',
