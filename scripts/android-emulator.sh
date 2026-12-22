@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Starts one persistent headless AVD and leaves it running for the next task.
+# Manages the project AVD. The smoke runner stops it after automated tests.
 # App data, server profiles, imported keys, and quick-boot state are retained.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT_DIR/scripts/android-sdk.sh"

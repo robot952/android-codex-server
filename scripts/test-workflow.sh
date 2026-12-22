@@ -11,6 +11,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Some Ubuntu hosts ship uutils timeout, which can leave the stalled Gradle
+# fixture running. Use the installed GNU supervisor for this test run only.
+mkdir -p "$temporary_root/bin"
+if command -v gnutimeout >/dev/null && [[ "$(timeout --version 2>/dev/null)" != *"GNU coreutils"* ]]; then
+    ln -s "$(command -v gnutimeout)" "$temporary_root/bin/timeout"
+fi
+if ! command -v unzip >/dev/null && command -v busybox >/dev/null; then
+    ln -s "$(command -v busybox)" "$temporary_root/bin/unzip"
+fi
+export PATH="$temporary_root/bin:$PATH"
+
 (
     cd "$temporary_root"
     git init --quiet
@@ -90,6 +101,7 @@ assert_android_plan release 0 1 1 1 1 0 1 0
 
 # The timer tests own their state directory; active developer tasks are preserved.
 bash "$ROOT_DIR/scripts/test-task-timing.sh"
+bash "$ROOT_DIR/scripts/test-emulator-smoke.sh"
 node --test "$ROOT_DIR/scripts/test-download-apk-verification.cjs"
 
 [[ "$(apk_version_name "$ROOT_DIR")" =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]

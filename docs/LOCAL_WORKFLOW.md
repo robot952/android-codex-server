@@ -1,7 +1,7 @@
 # 本地高复用开发流程
 
 本文是当前 Flutter/Android 工程的本地构建、测试、模拟器验收和 APK 发布唯一说明。它描述的是
-仓库中的 `flutter_app/`，不是旧 `app/` Kotlin/Compose 工程。目标是复用依赖、构建输出、模拟器和
+仓库中的 `flutter_app/`，不是旧 `app/` Kotlin/Compose 工程。目标是复用依赖、构建输出、模拟器数据和
 测试服务器，缩短反馈时间，同时不牺牲可重复性。
 
 正式 Gitee 发布不信任本机成功缓存。Flutter 迁移已合并到 `main`；开发可在功能分支进行，
@@ -357,9 +357,11 @@ CODEX_TASK_TIMING_ID="$task_id" ./scripts/dev-workflow.sh publish --reuse
 “干净测试”。要绕过错误 stamp 用 `--force`；只有明确验证首次安装/数据迁移才使用
 `emulator-smoke.sh --reset-data`。
 
-构建和模拟器共用 8 GB 主机时，`dev-workflow.sh` 会在确有构建任务时停止 AVD，并在模拟器验收前
-释放本轮 Gradle daemon；缓存命中则尽量保持 AVD 和进程不动。不要同时用 `/root/.gradle` 和共享
+`dev-workflow.sh` 会在确有构建任务时停止 AVD，并在模拟器验收前释放本轮 Gradle daemon。
+构建缓存命中时跳过构建，冒烟仍按需启动设备，结束后默认关机。不要同时用 `/root/.gradle` 和共享
 cache 启动两套大型 daemon。
+`scripts/test-workflow.sh` 在本机有 `gnutimeout` 且默认 `timeout` 不是 GNU 版时，临时选用 GNU 版，
+确保 Gradle 超时用例能回收整个测试进程组。缺少 `unzip` 时可复用 BusyBox。以上仅影响本次脚本回归。
 
 ## 4. 服务器脚本与 Agent bridge 门禁
 
@@ -406,7 +408,7 @@ Claude Code 首次安装改动要覆盖未装 CLI 时的只读探测、取消/�
 下载 OpenCode/npm 依赖时优先使用 `127.0.0.1:7890`。这是宿主机构建代理；将来远程服务器上的
 Codex/OpenCode 安装代理必须由用户按服务器单独配置，不能把 7890 写死进 App 业务网络。
 
-## 5. 长期模拟器
+## 5. 模拟器按需启动与关闭
 
 ```bash
 ./scripts/android-emulator.sh start
@@ -419,7 +421,11 @@ Codex/OpenCode 安装代理必须由用户按服务器单独配置，不能把 7
 ```
 
 默认 AVD 为 `asdb_api34`，设备通常是 `emulator-5554`；实际序列号以 `adb devices -l` 为准。
-root 环境下脚本可用临时 systemd service 托管模拟器，任务终端退出后仍可复用。
+直接运行 `emulator-smoke.sh` 或执行 `check`、`full`、`publish` 时无需提前开机。
+同一缓存目录下的冒烟测试串行使用设备。默认退出时调用 `android-emulator.sh stop`，保留 AVD、
+Quick Boot 和 App 数据。关机耗时计入冒烟阶段，共享 ADB 与 10888 下载服务继续运行。
+如要在本轮冒烟后继续手工调试，可用 `CODEX_KEEP_EMULATOR=1 ./scripts/emulator-smoke.sh release`。
+单独执行 `android-emulator.sh start` 也会保留设备。手工调试结束后执行 `./scripts/android-emulator.sh stop`。
 
 UI 验收推荐使用约 1.5K 画布：
 
@@ -436,7 +442,8 @@ UI 验收推荐使用约 1.5K 画布：
 3. 采集竖屏截图、UIAutomator XML 与 logcat；
 4. 核对竖屏最低画布尺寸和前台包名；
 5. 检查本应用崩溃、ANR 及覆盖页面的系统错误弹窗；
-6. 默认保留模拟器运行，便于继续手工回归。
+6. 正常完成、命中缓存、失败或收到可处理的中断信号时默认关闭项目模拟器。测试失败保留原退出码，
+   测试成功但关机失败则返回失败。用 `./scripts/android-emulator.sh status` 确认 `is stopped`。
 
 首次启动或迁移专项才清理数据：
 

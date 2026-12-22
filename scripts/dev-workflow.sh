@@ -141,7 +141,7 @@ run_android_gate() {
             "$ROOT_DIR/scripts/task-timing.sh" phase "$CODEX_TASK_TIMING_ID" \
                 "$stage_name (cached)" "$cache_elapsed_ms" 0
         fi
-        echo "Android $android_mode inputs are unchanged; keeping the emulator running"
+        echo "Android $android_mode inputs are unchanged; skipping the build"
         android_build_ran=0
         return 0
     fi
@@ -214,7 +214,7 @@ case "$mode" in
         run_android_gate "Android debug gate" debug
         if [[ "$run_emulator" == 1 ]]; then
             prepare_emulator
-            run_stage "Persistent emulator debug smoke" "$ROOT_DIR/scripts/emulator-smoke.sh" debug "$cache_flag"
+            run_stage "Emulator debug smoke" "$ROOT_DIR/scripts/emulator-smoke.sh" debug "$cache_flag"
         fi
         sync_codegraph
         ;;
@@ -225,7 +225,7 @@ case "$mode" in
         run_android_gate "Android full gate" all
         if [[ "$run_emulator" == 1 ]]; then
             prepare_emulator
-            run_stage "Persistent emulator release smoke" "$ROOT_DIR/scripts/emulator-smoke.sh" release "$cache_flag"
+            run_stage "Emulator release smoke" "$ROOT_DIR/scripts/emulator-smoke.sh" release "$cache_flag"
         fi
         sync_codegraph
         if [[ "$mode" == publish ]]; then

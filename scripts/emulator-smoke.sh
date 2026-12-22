@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Installs only a changed APK, preserves app data, relaunches the app, and
-# checks the persistent emulator for an immediate crash/ANR.
+# checks for an immediate crash/ANR, then shuts down the AVD by default.
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 source "$ROOT_DIR/scripts/android-sdk.sh"
@@ -43,8 +43,39 @@ esac
 ADB="$ANDROID_HOME/platform-tools/adb"
 PACKAGE="${CODEX_SMOKE_PACKAGE:-top.asdb.agent}"
 LAUNCHER_COMPONENT="$PACKAGE/.MainActivity"
-SERIAL="$($ROOT_DIR/scripts/android-emulator.sh serial)"
 CACHE_DIR="$(workflow_cache_dir "$ROOT_DIR")/emulator"
+EMULATOR_SCRIPT="$ROOT_DIR/scripts/android-emulator.sh"
+SERIAL=""
+
+set_rotation() {
+    "$ADB" -s "$SERIAL" shell cmd window user-rotation lock "$1" >/dev/null
+}
+
+finish_smoke() {
+    local status=$?
+    trap - EXIT
+    if [[ -n "$SERIAL" ]]; then
+        set_rotation 0 >/dev/null 2>&1 || true
+    fi
+    if [[ "${CODEX_KEEP_EMULATOR:-0}" != 1 ]]; then
+        if ! "$EMULATOR_SCRIPT" stop; then
+            echo "Failed to shut down the test emulator" >&2
+            if (( status == 0 )); then status=1; fi
+        fi
+    fi
+    exit "$status"
+}
+
+# Keep concurrent smoke runs from stopping the device under each other. The
+# emulator process must not inherit the lock when it outlives a manual run.
+mkdir -p "$CACHE_DIR"
+exec 8>"$CACHE_DIR/smoke.lock"
+flock 8
+trap finish_smoke EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+SERIAL="$("$EMULATOR_SCRIPT" serial 8>&-)"
 MARKER_PATH="/data/local/tmp/agent-apk.sha256"
 apk_sha256="$(sha256sum "$apk_path" | awk '{print $1}')"
 installed_marker="$("$ADB" -s "$SERIAL" shell cat "$MARKER_PATH" 2>/dev/null | tr -d '\r' || true)"
@@ -88,15 +119,6 @@ assert_minimum_portrait_canvas() {
     fi
 }
 
-set_rotation() {
-    "$ADB" -s "$SERIAL" shell cmd window user-rotation lock "$1" >/dev/null
-}
-
-restore_portrait() {
-    set_rotation 0 >/dev/null 2>&1 || true
-}
-
-trap restore_portrait EXIT
 set_rotation 0
 
 if [[ "$reuse" == 1 ]] &&
@@ -145,7 +167,6 @@ dismiss_existing_error_dialogs() {
     return 1
 }
 
-mkdir -p "$CACHE_DIR"
 "$ADB" -s "$SERIAL" shell settings put global hide_error_dialogs 1 >/dev/null
 "$ADB" -s "$SERIAL" shell settings put global anr_show_background 0 >/dev/null
 if ! dismiss_existing_error_dialogs; then

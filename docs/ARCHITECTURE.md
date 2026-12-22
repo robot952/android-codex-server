@@ -1517,16 +1517,18 @@ AVD：asdb_api34（通常 emulator-5554，以 adb devices -l 为准）
 自动门禁最低：短边 1080、长边 2400
 ~~~
 
-推荐启动：
+冒烟测试会按需启动模拟器：
 
 ~~~bash
-./scripts/android-emulator.sh start
 ./scripts/emulator-smoke.sh debug
 ~~~
 
 emulator-smoke.sh 默认保留 App 数据、服务器 Profile 和 Keystore；仅 --reset-data 才清除当前
 应用数据。脚本会验证竖屏截图、最小尺寸、前台包名、Crash/ANR 和系统错误弹窗。推荐尺寸不是
 精确硬限制；截图验收应记录实际 PNG 宽高。
+直接冒烟或 `check`、`full`、`publish` 的冒烟阶段结束时默认停止项目模拟器。脚本的退出处理
+覆盖正常结束、缓存命中、失败和可捕获的中断。只有需要接着手工调试时才设置 `CODEX_KEEP_EMULATOR=1`。
+`scripts/test-emulator-smoke.sh` 使用隔离的模拟设备验证启动、缓存、关机与错误码。
 
 ### 13.1 当前 Flutter 自动测试
 
@@ -1805,6 +1807,8 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
     “最近任务/搜索结果”和数量不随下拉刷新移动；模型目录和总数统计不能阻塞首屏。恢复对话的原有转圈保留。
 40. 会话列表按右侧显示的 `updatedAt` 从新到旧排序；服务端分页、刷新合并、旧缓存和搜索使用同一依据。
     秒/毫秒时间戳统一比较，同时间保留既有顺序，未知时间放后；不得为排序改写历史修订时间或自动拉取全量会话。
+41. 开发测试按需启动项目模拟器，完成后默认关闭以释放内存，保留 AVD、Quick Boot 和 App 数据。
+    不关闭共享 ADB 服务或 10888 APK 下载服务。
 
 ## 15. 修改影响图和顺序
 
