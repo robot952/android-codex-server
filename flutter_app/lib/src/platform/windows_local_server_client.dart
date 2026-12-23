@@ -63,6 +63,7 @@ class WindowsLocalServerClient
         RemoteServerCodexSettingsClient,
         RemoteServerModelTitleClient,
         RemoteServerAttachmentClient,
+        RemoteServerAttachmentCheckClient,
         RemoteServerImageClient,
         RemoteServerFileClient,
         RemoteServerDirectoryClient {
@@ -582,6 +583,30 @@ class WindowsLocalServerClient
     final target = File(path.join(root.path, '${const Uuid().v4()}-$safeName'));
     await target.writeAsBytes(bytes, flush: true);
     return target.path;
+  }
+
+  @override
+  Future<void> checkRemoteAttachments(List<String> paths) async {
+    if (paths.isEmpty) return;
+    _requireConnectedProfile();
+    try {
+      for (final filePath in paths.toSet()) {
+        if (!path.isAbsolute(filePath) ||
+            filePath.length > maxRemotePathChars ||
+            await FileSystemEntity.type(filePath, followLinks: false) !=
+                FileSystemEntityType.file) {
+          throw StateError('原附件不是普通文件');
+        }
+        final file = await File(filePath).open(mode: FileMode.read);
+        try {
+          if (await file.length() <= 0) throw StateError('原附件为空');
+        } finally {
+          await file.close();
+        }
+      }
+    } catch (_) {
+      throw StateError('无法读取原附件，请确认文件仍存在、非空且可读');
+    }
   }
 
   @override

@@ -614,6 +614,64 @@ class AgentConnectionManager {
     return result;
   }
 
+  bool supportsRevertAtTurn(AgentConnectionKey key) {
+    final client = _entries[key]?.client;
+    return key.agent == AgentKind.codex &&
+        client != null &&
+        client.isConnected &&
+        client is RemoteAgentThreadRevertClient &&
+        (client as RemoteAgentThreadRevertClient).supportsRevertAtTurn;
+  }
+
+  Future<T> _historyEditRequest<T>(
+    AgentConnectionKey key,
+    Future<T> Function(RemoteAgentThreadRevertClient client) request,
+  ) async {
+    final entry = _requireConnected(key);
+    if (!supportsRevertAtTurn(key)) {
+      throw UnsupportedError('当前 Agent 不支持按回合编辑历史消息');
+    }
+    final generation = entry.generation;
+    final remote = remoteGeneration(key);
+    final result = await request(entry.client as RemoteAgentThreadRevertClient);
+    if (!_isCurrent(key, entry) ||
+        entry.generation != generation ||
+        remoteGeneration(key) != remote ||
+        !entry.client.isConnected) {
+      throw StateError('Agent 历史编辑请求已失效');
+    }
+    return result;
+  }
+
+  Future<TimelineEntry> firstUserMessageAtTurn(
+    AgentConnectionKey key, {
+    required String threadId,
+    required String turnId,
+  }) async {
+    final item = await _historyEditRequest(
+      key,
+      (client) =>
+          client.firstUserMessageAtTurn(threadId: threadId, turnId: turnId),
+    );
+    if (item.turnId != turnId || item.kind != TimelineKind.userMessage) {
+      throw StateError('返回的用户消息与指定回合不符');
+    }
+    return item;
+  }
+
+  Future<AgentThread> revertAtTurn(
+    AgentConnectionKey key, {
+    required String threadId,
+    required String turnId,
+  }) async {
+    final thread = await _historyEditRequest(
+      key,
+      (client) => client.revertAtTurn(threadId: threadId, turnId: turnId),
+    );
+    if (thread.id != threadId) throw StateError('回退返回的会话不符');
+    return thread;
+  }
+
   Future<void> interruptTurn(
     AgentConnectionKey key, {
     required String threadId,

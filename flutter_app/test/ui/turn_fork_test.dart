@@ -23,6 +23,9 @@ class _ForkController extends AppController {
   _ForkController(ServerConnectionManager manager) : super(_Store(), manager);
 
   final forked = <String>[];
+  final edited = <(String, String)>[];
+  bool acceptEdit = true;
+  Completer<bool>? pendingEdit;
   Completer<String?>? pendingCopy;
   @override
   Future<String?> textForCopyAtTurn(String turnId) =>
@@ -42,6 +45,23 @@ class _ForkController extends AppController {
 
   @override
   Future<void> forkAtTurn(String turnId) async => forked.add(turnId);
+
+  @override
+  bool canEditUserMessage(TimelineEntry entry) =>
+      supportsActiveThreadFork &&
+      !state.running &&
+      entry.kind == TimelineKind.userMessage &&
+      entry.detailsItemId.isEmpty &&
+      (entry.text.trim().isNotEmpty || entry.attachments.isNotEmpty);
+
+  @override
+  Future<bool> editUserMessage(TimelineEntry entry, String text) async {
+    edited.add((entry.id, text));
+    if (pendingEdit case final pending?) return pending.future;
+    if (!acceptEdit) return false;
+    show(state.copyWith(timeline: [entry.copyWith(text: text)]));
+    return true;
+  }
 }
 
 const _thread = AgentThread(id: 'source', title: '原对话');
@@ -118,6 +138,310 @@ Future<_ForkController> _pump(WidgetTester tester, AppUiState value) async {
 void main() => runTurnForkTests();
 
 void runTurnForkTests({bool onDevice = false}) {
+  testWidgets('editing a past user message is cancellable and restarts there', (
+    tester,
+  ) async {
+    const user = TimelineEntry(
+      id: 'editable-user',
+      kind: TimelineKind.userMessage,
+      turnId: 't1',
+      text: '原来的问题',
+      attachments: [
+        MessageAttachment(
+          name: '原图.png',
+          remotePath: '/tmp/原图.png',
+          mimeType: 'image/png',
+        ),
+      ],
+    );
+    final controller = await _pump(
+      tester,
+      _source.copyWith(
+        composerDraft: '未发送的草稿',
+        timeline: [user, _source.timeline[1], _source.timeline[2]],
+      ),
+    );
+    final edit = find.byKey(const Key('edit-user-message-editable-user'));
+    expect(edit, findsOneWidget);
+    _stubClipboardUnlessOnDevice(tester, onDevice);
+    final copy = find.byKey(const Key('copy-user-message-editable-user'));
+    final bubble = find.byKey(const Key('user-message-card-editable-user'));
+    expect(
+      tester.getTopLeft(edit).dy,
+      closeTo(tester.getBottomLeft(bubble).dy, 1),
+    );
+    expect(tester.getCenter(copy).dy, tester.getCenter(edit).dy);
+    expect(tester.getTopRight(copy).dx, closeTo(tester.getTopLeft(edit).dx, 1));
+    expect(find.text('未发送的草稿'), findsOneWidget);
+    expect(
+      find.byKey(const Key('edit-user-message-input-editable-user')),
+      findsNothing,
+    );
+    expect(find.text('原图.png'), findsOneWidget);
+    await tester.tap(copy);
+    await tester.pumpAndSettle();
+    expect((await Clipboard.getData(Clipboard.kTextPlain))?.text, user.text);
+    expect(controller.edited, isEmpty);
+
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(find.text('发送后会清除这条消息之后的对话，不会还原文件。'), findsOneWidget);
+    expect(find.text('未发送的草稿'), findsNothing);
+    expect(find.text('原来的问题'), findsOneWidget);
+    expect(find.byIcon(Icons.image_outlined), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('edit-user-message-input-editable-user')),
+      '取消前的修改',
+    );
+    expect(find.text('第二轮结尾'), findsOneWidget);
+    expect(find.text('原图.png'), findsOneWidget);
+
+    await tester.tap(
+      find.byKey(const Key('edit-user-message-cancel-editable-user')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('原来的问题'), findsOneWidget);
+    expect(find.text('第二轮结尾'), findsOneWidget);
+    expect(controller.edited, isEmpty);
+    expect(find.text('未发送的草稿'), findsOneWidget);
+
+    controller.acceptEdit = false;
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byKey(const Key('edit-user-message-input-editable-user')),
+      '第一次重试',
+    );
+    await tester.tap(
+      find.byKey(const Key('edit-user-message-send-editable-user')),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('发送未完成，可重试或取消'), findsOneWidget);
+    expect(find.text('第二轮结尾'), findsOneWidget);
+    expect(controller.edited, [('editable-user', '第一次重试')]);
+
+    controller.acceptEdit = true;
+    await tester.enterText(
+      find.byKey(const Key('edit-user-message-input-editable-user')),
+      '从这里重新开始',
+    );
+    await tester.tap(
+      find.byKey(const Key('edit-user-message-send-editable-user')),
+    );
+    await tester.pumpAndSettle();
+    expect(controller.edited.last, ('editable-user', '从这里重新开始'));
+    expect(find.text('原图.png'), findsOneWidget);
+    expect(find.text('未发送的草稿'), findsOneWidget);
+    expect(find.text('从这里重新开始'), findsOneWidget);
+    expect(find.text('第二轮结尾'), findsNothing);
+    expect(
+      find.byKey(const Key('edit-user-message-input-editable-user')),
+      findsNothing,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'image-only history permits added text and keeps actions above the IME',
+    (tester) async {
+      if (!onDevice) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 760);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      }
+      const photo = TimelineEntry(
+        id: 'photo',
+        kind: TimelineKind.userMessage,
+        turnId: 't1',
+        attachments: [
+          MessageAttachment(
+            name: '实拍图.png',
+            remotePath: '/tmp/实拍图.png',
+            mimeType: 'image/png',
+          ),
+        ],
+      );
+      final controller = await _pump(
+        tester,
+        _source.copyWith(timeline: [photo, _source.timeline[1]]),
+      );
+      await tester.tap(find.byKey(const Key('edit-user-message-photo')));
+      await tester.pumpAndSettle();
+      if (!onDevice) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        await tester.pumpAndSettle();
+      }
+      final send = find.byKey(const Key('edit-user-message-send-photo'));
+      final field = find.byKey(const Key('edit-user-message-input-photo'));
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      expect(find.text('实拍图.png'), findsOneWidget);
+      await tester.enterText(field, '查一下这里');
+      await tester.pumpAndSettle();
+      final viewport = tester.getRect(find.byType(CustomScrollView));
+      expect(tester.getTopLeft(field).dy, greaterThanOrEqualTo(viewport.top));
+      expect(
+        tester.getBottomRight(send).dy,
+        lessThanOrEqualTo(viewport.bottom),
+      );
+      expect(tester.widget<FilledButton>(send).onPressed, isNotNull);
+      final pending = controller.pendingEdit = Completer<bool>();
+      await tester.tap(send);
+      await tester.tap(send);
+      await tester.pump();
+      expect(controller.edited, [('photo', '查一下这里')]);
+      expect(tester.widget<FilledButton>(send).onPressed, isNull);
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('实拍图.png'), findsOneWidget);
+      expect(field, findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'a failed delivery after revert restores the composer with the original image',
+    (tester) async {
+      const prompt = TimelineEntry(
+        id: 'retry',
+        kind: TimelineKind.userMessage,
+        turnId: 't1',
+        text: '之前的问题',
+        attachments: [
+          MessageAttachment(
+            name: '保留图片.png',
+            remotePath: '/test/保留图片.png',
+            mimeType: 'image/png',
+          ),
+        ],
+      );
+      final state = _source.copyWith(timeline: [prompt, _source.timeline[1]]);
+      final controller = await _pump(tester, state);
+      final pending = controller.pendingEdit = Completer<bool>();
+      await tester.tap(find.byKey(const Key('edit-user-message-retry')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const Key('edit-user-message-input-retry')),
+        '修改后的问题',
+      );
+      await tester.tap(find.byKey(const Key('edit-user-message-send-retry')));
+      await tester.pump();
+      controller.show(
+        state.copyWith(
+          timeline: const [],
+          error: '发送未获确认',
+          composerDraft: '修改后的问题',
+          composerClearNonce: state.composerClearNonce + 1,
+          attachments: const [
+            PendingAttachment(
+              name: '保留图片.png',
+              remotePath: '/test/保留图片.png',
+              mimeType: 'image/png',
+            ),
+          ],
+        ),
+      );
+      await tester.pump();
+      pending.complete(true);
+      await tester.pumpAndSettle();
+      expect(find.text('之前的问题'), findsNothing);
+      expect(find.text('第一轮结尾'), findsNothing);
+      expect(find.text('修改后的问题'), findsOneWidget);
+      expect(find.text('保留图片.png'), findsOneWidget);
+      expect(
+        find.byKey(const Key('edit-user-message-input-retry')),
+        findsNothing,
+      );
+      expect(controller.state.error, '发送未获确认');
+      expect(controller.edited, [('retry', '修改后的问题')]);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'opening the keyboard keeps a scrolled history editor on screen',
+    (tester) async {
+      if (!onDevice) {
+        tester.view.devicePixelRatio = 1;
+        tester.view.physicalSize = const Size(320, 760);
+        tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      }
+      final prompts = List.generate(
+        65,
+        (i) => TimelineEntry(
+          id: 'prompt-$i',
+          kind: TimelineKind.userMessage,
+          turnId: 't-$i',
+          text: '历史消息 $i',
+        ),
+      );
+      final controller = await _pump(
+        tester,
+        _source.copyWith(timeline: prompts),
+      );
+      final view = find.byType(CustomScrollView);
+      tester.widget<CustomScrollView>(view).controller!.jumpTo(-1200);
+      await tester.pumpAndSettle();
+      final edit = find
+          .byWidgetPredicate(
+            (widget) => widget is IconButton && widget.tooltip == '编辑消息',
+          )
+          .hitTestable()
+          .last;
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      if (!onDevice) {
+        tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+        await tester.pumpAndSettle();
+      }
+      final viewport = tester.getRect(view);
+      final field = find.byType(TextField);
+      final send = find.text('发送');
+      expect(tester.getTopLeft(field).dy, greaterThanOrEqualTo(viewport.top));
+      expect(
+        tester.getBottomRight(send).dy,
+        lessThanOrEqualTo(viewport.bottom),
+      );
+      final original = tester.widget<TextField>(field).controller!.text;
+      final id = prompts.singleWhere((e) => e.text == original).id;
+      await tester.enterText(field, '修改后');
+      await tester.pumpAndSettle();
+      await tester.tap(send);
+      await tester.pumpAndSettle();
+      expect(controller.edited, [(id, '修改后')]);
+      expect(find.text('修改后'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('editing cannot leak to the same item on a different server', (
+    tester,
+  ) async {
+    const prompt = TimelineEntry(
+      id: 'shared',
+      kind: TimelineKind.userMessage,
+      turnId: 't1',
+      text: '同一份记录',
+    );
+    final state = _source.copyWith(timeline: [prompt, _source.timeline[1]]);
+    final controller = await _pump(tester, state);
+    final edit = find.byKey(const Key('edit-user-message-shared'));
+    final field = find.byKey(const Key('edit-user-message-input-shared'));
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    await tester.enterText(field, '不应切过去');
+    controller.show(state.copyWith(selectedProfileId: 'another-server'));
+    await tester.pumpAndSettle();
+    expect(field, findsNothing);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, prompt.text);
+    expect(controller.edited, isEmpty);
+  });
+
   testWidgets('fork action appears below each completed turn, not each item', (
     tester,
   ) async {

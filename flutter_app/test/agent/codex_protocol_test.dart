@@ -362,6 +362,30 @@ void main() {
       },
     );
 
+    test(
+      'editing preserves image-only input and refuses lossy user previews',
+      () {
+        TimelineEntry parse(Map<String, Object?> input) =>
+            CodexPayloadParser.parseEditableUserMessage({
+              'type': 'userMessage',
+              'id': 'item',
+              'content': [input],
+            }, turnId: 'turn');
+        final image = parse({'type': 'localImage', 'path': '/tmp/photo.png'});
+        expect(image.text, isEmpty);
+        expect(image.attachments.single.mimeType, 'image/*');
+        for (final part in [
+          {'type': 'image', 'url': 'data:image/png;base64,abc'},
+          {'type': 'localImage', 'path': ''},
+          {'type': 'text', 'text': '文本附件 test.txt:\nexample'},
+          {'type': 'text', 'text': 'x' * (codexMaxTimelineTextChars + 1)},
+          {'type': 'skill', 'name': 'sample'},
+        ]) {
+          expect(() => parse(part), throwsStateError);
+        }
+      },
+    );
+
     test('encodes thread mutations, review and goal lifecycle methods', () {
       final generation = CodexProtocolSession().beginGeneration();
 

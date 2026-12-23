@@ -998,6 +998,159 @@ class _PaginatedThreadAgent extends _SubAgentNavigationAgent
   }
 }
 
+class _HistoryEditHost extends _FingerprintClient
+    implements RemoteServerAttachmentCheckClient {
+  final checks = <List<String>>[];
+  bool missing = false;
+
+  @override
+  Future<void> checkRemoteAttachments(List<String> paths) async {
+    checks.add(paths);
+    if (missing) throw StateError('无法读取原附件');
+  }
+}
+
+class _HistoryEditAgent extends _LiveSubAgentNavigationAgent
+    implements
+        RemoteAgentThreadRevertClient,
+        RemoteAgentThreadInspectionClient {
+  static const first = TimelineEntry(
+    id: 'user-1',
+    turnId: 'turn-1',
+    turnStatus: 'completed',
+    kind: TimelineKind.userMessage,
+    text: '开头',
+  );
+  static const target = TimelineEntry(
+    id: 'user-2',
+    turnId: 'turn-2',
+    turnStatus: 'completed',
+    kind: TimelineKind.userMessage,
+    text: '继续',
+  );
+  static const image = MessageAttachment(
+    name: 'photo.png',
+    remotePath: '/uploads/photo.png',
+    mimeType: 'image/*',
+  );
+  static const root = _SubAgentNavigationAgent.rootThread;
+
+  _HistoryEditAgent({TimelineEntry message = target, bool includeSteer = false})
+    : history = [
+        first,
+        const TimelineEntry(
+          id: 'answer-1',
+          turnId: 'turn-1',
+          turnStatus: 'completed',
+          kind: TimelineKind.agentMessage,
+          text: '保留回复',
+        ),
+        message,
+        if (includeSteer) message.copyWith(id: 'steer', text: '中途引导'),
+        const TimelineEntry(
+          id: 'tool-2',
+          turnId: 'turn-2',
+          turnStatus: 'completed',
+          kind: TimelineKind.command,
+          command: 'pwd',
+        ),
+        const TimelineEntry(
+          id: 'answer-2',
+          turnId: 'turn-2',
+          turnStatus: 'completed',
+          kind: TimelineKind.agentMessage,
+          text: '旧回复',
+        ),
+        target.copyWith(id: 'user-3', turnId: 'turn-3'),
+        const TimelineEntry(
+          id: 'answer-3',
+          turnId: 'turn-3',
+          turnStatus: 'completed',
+          kind: TimelineKind.agentMessage,
+          text: '后续回复',
+        ),
+      ];
+
+  List<TimelineEntry> history;
+  final calls = <String>[];
+  Completer<void>? verifyGate;
+  Completer<void>? revertGate;
+  TimelineEntry? remoteFirst;
+  String? editCursor;
+  AgentSession? refreshedPage;
+  bool rejectRevert = false;
+  bool failSend = false;
+
+  @override
+  bool supportsRevertAtTurn = true;
+
+  @override
+  Future<AgentSession> resumeThread(
+    String threadId, {
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+  }) => threadId == root.id
+      ? readThread(threadId)
+      : super.resumeThread(threadId, approvalMode: approvalMode);
+
+  @override
+  Future<AgentSession> readThread(String threadId) async {
+    if (threadId != root.id) {
+      return _SubAgentNavigationAgent.sessions[threadId]!;
+    }
+    return refreshedPage ??
+        AgentSession(
+          thread: root,
+          timeline: history,
+          nextTurnsCursor: editCursor,
+        );
+  }
+
+  @override
+  Future<TimelineEntry> firstUserMessageAtTurn({
+    required String threadId,
+    required String turnId,
+  }) async {
+    calls.add('verify:$threadId:$turnId');
+    await verifyGate?.future;
+    return remoteFirst ??
+        history.firstWhere(
+          (row) => row.turnId == turnId && row.kind == TimelineKind.userMessage,
+        );
+  }
+
+  @override
+  Future<AgentThread> revertAtTurn({
+    required String threadId,
+    required String turnId,
+  }) async {
+    calls.add('revert:$threadId:$turnId');
+    await revertGate?.future;
+    if (rejectRevert) throw StateError('服务器拒绝回退');
+    history = history.takeWhile((row) => row.turnId != turnId).toList();
+    emitNotification('thread/reverted', {'threadId': threadId});
+    return root;
+  }
+
+  @override
+  Future<String> startTurn({
+    required String threadId,
+    required String text,
+    List<PendingAttachment> attachments = const [],
+    String? model,
+    String? effort,
+    String? subagentModel,
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+    SandboxChoice? sandbox,
+    String? cwd,
+  }) async {
+    calls.add('start:$threadId');
+    startedText = text;
+    startedAttachments = attachments;
+    if (failSend) throw StateError('模型暂时不可用');
+    return 'edited-turn';
+  }
+}
+
 class _ForkAgent extends _ThreadMutationAgent
     implements RemoteAgentThreadForkClient, RemoteAgentThreadPaginationClient {
   _ForkAgent({
@@ -2141,6 +2294,275 @@ void main() {
       },
     );
   });
+  group('history edit', () {
+    const target = _HistoryEditAgent.target;
+    final photo = target.copyWith(attachments: [_HistoryEditAgent.image]);
+
+    test(
+      'an earlier edit replaces the suffix once and keeps the composer draft',
+      () async {
+        final agent = _HistoryEditAgent()..revertGate = Completer<void>();
+        final c = (await _createSubAgentHarness(agent: agent)).controller;
+        final original = c.state.timeline;
+        c.setComposerDraft('稍后再做');
+        expect(c.canEditUserMessage(target), isTrue);
+        expect(c.canEditUserMessage(original.last), isFalse);
+        expect(await c.editUserMessage(target, '   '), isFalse);
+        expect(agent.calls, isEmpty);
+        final send = c.editUserMessage(target, '换一个方向');
+        await _waitUntil(() => agent.calls.length == 2);
+        expect(c.state.timeline, original);
+        expect(await c.editUserMessage(target, '重复点击'), isFalse);
+        agent.revertGate!.complete();
+        expect(await send, isTrue);
+        expect(agent.calls, [
+          'verify:root-thread:turn-2',
+          'revert:root-thread:turn-2',
+          'start:root-thread',
+        ]);
+        expect(c.state.timeline.take(2), original.take(2));
+        expect(c.state.timeline, hasLength(3));
+        expect(c.state.timeline.last.text, '换一个方向');
+        expect(c.state.timeline.last.turnId, 'edited-turn');
+        expect(c.state.activeTurnId, 'edited-turn');
+        expect(c.state.activeThread?.id, _HistoryEditAgent.root.id);
+        expect(c.state.composerDraft, '稍后再做');
+        expect(c.canEditUserMessage(_HistoryEditAgent.first), isFalse);
+        expect(c.state.submitting, isFalse);
+      },
+    );
+
+    test(
+      'editing the first message permits an empty retained history',
+      () async {
+        final agent = _HistoryEditAgent();
+        final c = (await _createSubAgentHarness(agent: agent)).controller;
+        expect(
+          await c.editUserMessage(_HistoryEditAgent.first, '重新开始'),
+          isTrue,
+        );
+        expect(agent.calls, [
+          'verify:root-thread:turn-1',
+          'revert:root-thread:turn-1',
+          'start:root-thread',
+        ]);
+        expect(c.state.timeline.single.text, '重新开始');
+        expect(c.state.timeline.single.kind, TimelineKind.userMessage);
+        expect(c.state.olderTurnsCursor, isNull);
+      },
+    );
+
+    test('original image is checked and sent with the replacement', () async {
+      final host = _HistoryEditHost();
+      final agent = _HistoryEditAgent(message: photo);
+      final c = (await _createSubAgentHarness(
+        agent: agent,
+        host: host,
+      )).controller;
+      expect(await c.editUserMessage(photo, '看图'), isTrue);
+      expect(host.checks, [
+        ['/uploads/photo.png'],
+      ]);
+      expect(agent.startedText, '看图');
+      final sent = agent.startedAttachments!.single;
+      expect(sent.name, 'photo.png');
+      expect(sent.remotePath, '/uploads/photo.png');
+      expect(sent.mimeType, startsWith('image/'));
+      expect(
+        c.state.timeline.last.attachments.single.remotePath,
+        sent.remotePath,
+      );
+    });
+
+    test('keeps multiple images in order and renews history paging', () async {
+      final host = _HistoryEditHost();
+      final message = photo.copyWith(
+        attachments: [
+          _HistoryEditAgent.image,
+          _HistoryEditAgent.image.copyWith(remotePath: '/uploads/other.png'),
+        ],
+      );
+      final agent = _HistoryEditAgent(message: message)..editCursor = 'old';
+      final c = (await _createSubAgentHarness(
+        agent: agent,
+        host: host,
+      )).controller;
+      final previous = _HistoryEditAgent.first.copyWith(
+        id: 'previous',
+        turnId: 'previous',
+      );
+      agent.refreshedPage = AgentSession(
+        thread: _HistoryEditAgent.root,
+        timeline: [previous, ...agent.history.take(2)],
+        nextTurnsCursor: 'renewed',
+        itemsView: 'items',
+      );
+      expect(await c.editUserMessage(message, '按顺序比较'), isTrue);
+      expect(agent.startedAttachments!.map((a) => a.remotePath), [
+        '/uploads/photo.png',
+        '/uploads/other.png',
+      ]);
+      expect(c.state.olderTurnsCursor, 'renewed');
+      expect(c.state.timeline.first.id, 'previous');
+      expect(c.state.timeline.last.text, '按顺序比较');
+      expect(c.state.timeline.any((e) => e.turnId == 'turn-3'), isFalse);
+    });
+
+    test('missing image prevents the destructive operation', () async {
+      final host = _HistoryEditHost()..missing = true;
+      final agent = _HistoryEditAgent(message: photo);
+      final c = (await _createSubAgentHarness(
+        agent: agent,
+        host: host,
+      )).controller;
+      final original = c.state.timeline;
+      expect(await c.editUserMessage(photo, '看图'), isFalse);
+      expect(host.checks, [
+        ['/uploads/photo.png'],
+      ]);
+      expect(agent.calls.where((s) => s.startsWith('revert:')), isEmpty);
+      expect(agent.startedText, isNull);
+      expect(c.state.timeline, original);
+      expect(c.state.submitting, isFalse);
+      expect(c.state.error, isNotEmpty);
+    });
+
+    test(
+      'a changed remote image is never substituted for the selected one',
+      () async {
+        final host = _HistoryEditHost();
+        final agent = _HistoryEditAgent(message: photo)
+          ..remoteFirst = photo.copyWith(
+            attachments: [
+              _HistoryEditAgent.image.copyWith(remotePath: '/other/photo.png'),
+            ],
+          );
+        final c = (await _createSubAgentHarness(
+          agent: agent,
+          host: host,
+        )).controller;
+        expect(await c.editUserMessage(photo, '看图'), isFalse);
+        expect(agent.calls, ['verify:root-thread:turn-2']);
+        expect(host.checks, isEmpty);
+        expect(c.state.timeline, agent.history);
+      },
+    );
+
+    test(
+      'an image-only message can gain a caption without losing its image',
+      () async {
+        final original = photo.copyWith(text: '');
+        final agent = _HistoryEditAgent(message: original);
+        final c = (await _createSubAgentHarness(
+          agent: agent,
+          host: _HistoryEditHost(),
+        )).controller;
+        expect(await c.editUserMessage(original, '加上说明'), isTrue);
+        expect(agent.startedText, '加上说明');
+        expect(
+          agent.startedAttachments!.single.remotePath,
+          '/uploads/photo.png',
+        );
+      },
+    );
+
+    test(
+      'steering and an unseen previous user item cannot delete earlier input',
+      () async {
+        final agent = _HistoryEditAgent(includeSteer: true);
+        final c = (await _createSubAgentHarness(agent: agent)).controller;
+        final steer = c.state.timeline.singleWhere((e) => e.id == 'steer');
+        expect(c.canEditUserMessage(steer), isFalse);
+        expect(await c.editUserMessage(steer, '修改引导'), isFalse);
+        expect(agent.calls, isEmpty);
+        agent.remoteFirst = target.copyWith(id: 'older-user-same-turn');
+        expect(await c.editUserMessage(target, '修改可见首条'), isFalse);
+        expect(agent.calls, ['verify:root-thread:turn-2']);
+        expect(c.state.timeline, agent.history);
+        expect(c.state.submitting, isFalse);
+      },
+    );
+
+    test('server rejection preserves the conversation', () async {
+      final agent = _HistoryEditAgent()..rejectRevert = true;
+      final c = (await _createSubAgentHarness(agent: agent)).controller;
+      final original = c.state.timeline;
+      expect(await c.editUserMessage(target, '改文'), isFalse);
+      expect(agent.calls, [
+        'verify:root-thread:turn-2',
+        'revert:root-thread:turn-2',
+      ]);
+      expect(c.state.timeline, original);
+      expect(c.state.error, isNotEmpty);
+      expect(c.state.submitting, isFalse);
+    });
+
+    for (final duringRevert in [false, true]) {
+      test(
+        'switching thread during ${duringRevert ? 'revert' : 'verification'} never sends to another conversation',
+        () async {
+          final gate = Completer<void>();
+          final agent = _HistoryEditAgent()
+            ..verifyGate = duringRevert ? null : gate
+            ..revertGate = duringRevert ? gate : null;
+          final c = (await _createSubAgentHarness(agent: agent)).controller;
+          final send = c.editUserMessage(target, '仅原会话');
+          await _waitUntil(() => agent.calls.length == (duringRevert ? 2 : 1));
+          c.backToThreadList();
+          c.openThread(_SubAgentNavigationAgent.childThread);
+          await _waitUntil(
+            () =>
+                c.state.activeThread?.id == 'child-thread' && !c.state.loading,
+          );
+          final other = c.state.timeline;
+          gate.complete();
+          await send;
+          expect(agent.startedText, isNull);
+          expect(agent.calls.length, duringRevert ? 2 : 1);
+          expect(c.state.activeThread?.id, 'child-thread');
+          expect(c.state.timeline, other);
+          expect(c.state.composerDraft, isEmpty);
+          expect(c.state.submitting, isFalse);
+        },
+      );
+    }
+
+    for (final draft in ['', '其他草稿']) {
+      test(
+        'failed resend recovers text and image without restoring removed messages (draft: ${draft.isNotEmpty})',
+        () async {
+          final agent = _HistoryEditAgent(message: photo)..failSend = true;
+          final c = (await _createSubAgentHarness(
+            agent: agent,
+            host: _HistoryEditHost(),
+          )).controller;
+          final prefix = c.state.timeline.take(2);
+          c.setComposerDraft(draft);
+          expect(await c.editUserMessage(photo, '未送达'), isTrue);
+          expect(agent.startedText, '未送达');
+          expect(c.state.timeline, prefix);
+          expect(c.state.running, isFalse);
+          expect(c.state.submitting, isFalse);
+          expect(c.state.error, isNotEmpty);
+          if (draft.isEmpty) {
+            expect(c.state.composerDraft, '未送达');
+            expect(c.state.attachments.single.remotePath, '/uploads/photo.png');
+          } else {
+            expect(c.state.composerDraft, draft);
+            final pending = c.state.queuedMessages.single;
+            expect(pending.text, '未送达');
+            expect(pending.attachments.single.remotePath, '/uploads/photo.png');
+            expect(pending.error, isNotEmpty);
+          }
+          expect(
+            agent.calls.where((s) => s.startsWith('start:')),
+            hasLength(1),
+          );
+        },
+      );
+    }
+  });
+
   test(
     'fork opens an independent history, keeps source timeline and draft',
     () async {

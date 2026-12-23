@@ -308,6 +308,202 @@ class _FakeSshSocket implements SSHSocket {
 }
 
 void main() {
+  group('history edit', () {
+    Future<CodexAgentClient> open(_FakeCodexSession session) async {
+      final client = CodexAgentClient(sessionOpener: (_, _) async => session);
+      addTearDown(client.close);
+      await client.connect(
+        const ServerProfile(id: 's', remoteCommand: 'codex app-server'),
+        _FakeCodexHost(),
+      );
+      return client;
+    }
+
+    test(
+      'verifies the first input before steering and reverts by ID once',
+      () async {
+        final session = _FakeCodexSession(
+          replyFor: (request) => {
+            'result': switch (request['method']) {
+              'thread/resume' || 'thread/revert' => {
+                'thread': {'id': 'source', 'turns': [], 'cwd': '/project'},
+              },
+              'thread/items/list' =>
+                (request['params'] as Map)['cursor'] == null
+                    ? {
+                        'data': [
+                          {
+                            'turnId': 'anchor',
+                            'item': {
+                              'type': 'contextCompaction',
+                              'id': 'compact',
+                            },
+                          },
+                        ],
+                        'nextCursor': 'next',
+                      }
+                    : {
+                        'data': [
+                          for (final id in ['first', 'steer'])
+                            {
+                              'turnId': 'anchor',
+                              'item': {
+                                'type': 'userMessage',
+                                'id': id,
+                                'content': [
+                                  {'type': 'text', 'text': 'same'},
+                                  {'type': 'localImage', 'path': '/a.png'},
+                                ],
+                              },
+                            },
+                        ],
+                      },
+              _ => {},
+            },
+          },
+        );
+        final client = await open(session);
+        expect(client.supportsRevertAtTurn, isTrue);
+        await client.resumeThread('source');
+        final user = await client.firstUserMessageAtTurn(
+          threadId: 'source',
+          turnId: 'anchor',
+        );
+        expect(user.id, 'first');
+        expect(user.text, 'same');
+        expect(user.attachments.single.remotePath, '/a.png');
+        expect(
+          client.canReuseThread('source', ApprovalMode.requestApproval),
+          isTrue,
+        );
+        final thread = await client.revertAtTurn(
+          threadId: 'source',
+          turnId: 'anchor',
+        );
+        expect(thread.cwd, '/project');
+        expect(
+          client.canReuseThread('source', ApprovalMode.requestApproval),
+          isFalse,
+        );
+        final requests = session.writes.map(jsonDecode);
+        const selector = {
+          'threadId': 'source',
+          'turnId': 'anchor',
+          'sortDirection': 'asc',
+          'limit': 4,
+        };
+        expect(
+          requests
+              .where((r) => r['method'] == 'thread/items/list')
+              .map((r) => r['params']),
+          [
+            selector,
+            {...selector, 'cursor': 'next'},
+          ],
+        );
+        expect(
+          requests.singleWhere((r) => r['method'] == 'thread/revert')['params'],
+          {'threadId': 'source', 'beforeTurnId': 'anchor'},
+        );
+        expect(
+          requests.map((r) => r['method']),
+          isNot(contains('thread/rollback')),
+        );
+      },
+    );
+
+    test('rejects mismatched, malformed or cyclic item pages', () async {
+      for (final record in [
+        {
+          'turnId': 'other',
+          'item': {
+            'type': 'userMessage',
+            'id': 'u',
+            'content': [
+              {'type': 'text', 'text': 'hi'},
+            ],
+          },
+        },
+        {'turnId': 'anchor', 'item': null},
+        {
+          'turnId': 'anchor',
+          'item': {'type': 'agentMessage', 'id': 'a'},
+        },
+      ]) {
+        final session = _FakeCodexSession(
+          results: {
+            'thread/items/list': {
+              'data': [record],
+              'nextCursor': 'cycle',
+            },
+          },
+        );
+        final client = await open(session);
+        await expectLater(
+          client.firstUserMessageAtTurn(threadId: 'source', turnId: 'anchor'),
+          throwsStateError,
+        );
+        expect(
+          session.writes
+              .where((line) => line.contains('thread/items/list'))
+              .length,
+          lessThanOrEqualTo(2),
+        );
+        expect(session.writes, isNot(contains(contains('thread/revert'))));
+      }
+    });
+
+    test('refuses a response for a different thread', () async {
+      final client = await open(
+        _FakeCodexSession(
+          results: const {
+            'thread/revert': {
+              'thread': {'id': 'other'},
+            },
+          },
+        ),
+      );
+      await expectLater(
+        client.revertAtTurn(threadId: 'source', turnId: 'anchor'),
+        throwsStateError,
+      );
+    });
+
+    test(
+      'only unknown methods disable editing, no count-based retry',
+      () async {
+        for (final code in [-32601, -32602]) {
+          final session = _FakeCodexSession(
+            replyFor: (request) => request['method'] == 'thread/revert'
+                ? {
+                    'error': {'code': code, 'message': 'rejected'},
+                  }
+                : {'result': {}},
+          );
+          final client = await open(session);
+          await expectLater(
+            client.revertAtTurn(threadId: 'source', turnId: 'anchor'),
+            code == -32601
+                ? throwsA(
+                    isA<UnsupportedError>().having(
+                      (e) => e.message,
+                      'message',
+                      contains('升级'),
+                    ),
+                  )
+                : throwsA(isA<CodexRpcException>()),
+          );
+          expect(client.supportsRevertAtTurn, code != -32601);
+          expect(
+            session.writes.where((line) => line.contains('thread/revert')),
+            hasLength(1),
+          );
+          expect(session.writes, isNot(contains(contains('thread/rollback'))));
+        }
+      },
+    );
+  });
+
   test(
     'fork pins the selected turn and safely parses only the new thread',
     () async {

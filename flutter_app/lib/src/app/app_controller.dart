@@ -47,6 +47,7 @@ import '../ssh/ssh_server_client.dart';
 import '../ssh/terminal_manager.dart';
 
 part 'app_controller_message_queue.dart';
+part 'app_controller_history_edit.dart';
 part 'app_controller_thread_title.dart';
 
 final profileStoreProvider = Provider<ProfileStore>((ref) {
@@ -250,6 +251,7 @@ class AppController extends StateNotifier<AppUiState> {
     if (_forkStatusTimeline != null && _forkStatusTimeline != value.timeline) {
       _forkStatusTimeline = null;
       _completedForkTurns = const {};
+      _firstUserMessages = const {};
       _lastReplies = const {};
     }
     final profileId = value.selectedProfileId;
@@ -287,6 +289,8 @@ class AppController extends StateNotifier<AppUiState> {
   final Map<AgentConnectionKey, int> _sessionNavigationGenerations = {};
   final Set<AgentConnectionKey> _subAgentOpenStarting = {};
   final Set<AgentConnectionKey> _threadMutationLanes = {};
+  final Set<String> _historyEdits = {};
+  Map<String, TimelineEntry> _firstUserMessages = const {};
   List<TimelineEntry>? _forkStatusTimeline;
   Set<String> _completedForkTurns = const {};
   Map<String, TimelineEntry> _lastReplies = const {};
@@ -3181,6 +3185,11 @@ class AppController extends StateNotifier<AppUiState> {
 
   bool isCompletedTurn(String turnId) {
     if (turnId.isEmpty) return false;
+    _indexTurnActions();
+    return _completedForkTurns.contains(turnId);
+  }
+
+  void _indexTurnActions() {
     // Freezed's list view compares the identity of its underlying list. Scan
     // once per timeline change, not once per visible footer on every frame.
     final timeline = state.timeline;
@@ -3190,9 +3199,13 @@ class AppController extends StateNotifier<AppUiState> {
       final otherStatuses = <String>{};
       final finalAnswers = <String, TimelineEntry>{};
       final lastMessages = <String, TimelineEntry>{};
+      final firstUsers = <String, TimelineEntry>{};
       for (final entry in timeline) {
         final id = entry.turnId;
         if (id.isEmpty) continue;
+        if (entry.kind == TimelineKind.userMessage) {
+          firstUsers.putIfAbsent(id, () => entry);
+        }
         if (entry.turnStatus.isNotEmpty) {
           (entry.turnStatus == 'completed' ? completed : otherStatuses).add(id);
         }
@@ -3207,6 +3220,7 @@ class AppController extends StateNotifier<AppUiState> {
           finalAnswers.remove(id);
         }
       }
+      _firstUserMessages = firstUsers;
       _completedForkTurns = completed..removeAll(otherStatuses);
       _lastReplies = {
         for (final id in _completedForkTurns)
@@ -3215,7 +3229,6 @@ class AppController extends StateNotifier<AppUiState> {
             id: reply,
       };
     }
-    return _completedForkTurns.contains(turnId);
   }
 
   static bool _isCopyableAnswer(TimelineEntry row) =>
@@ -4445,6 +4458,12 @@ class AppController extends StateNotifier<AppUiState> {
   Future<void> sendMessage({String? text}) async {
     await _enqueueComposerMessage(text: text);
   }
+
+  bool canEditUserMessage(TimelineEntry entry) =>
+      !state.submitting && _editableHistoryEntry(entry);
+
+  Future<bool> editUserMessage(TimelineEntry entry, String text) =>
+      _editHistoryMessage(entry, text);
 
   bool beginEditQueuedMessage(String id) => _beginEditQueuedMessage(id);
 

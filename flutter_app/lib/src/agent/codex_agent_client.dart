@@ -395,6 +395,7 @@ class CodexAgentClient
         RemoteAgentSteerClient,
         RemoteAgentThreadCreateClient,
         RemoteAgentThreadForkClient,
+        RemoteAgentThreadRevertClient,
         RemoteAgentApprovalClient,
         RemoteAgentThreadMutationClient,
         RemoteAgentTitleClient,
@@ -480,6 +481,7 @@ class CodexAgentClient
   bool? _itemHistorySupported;
   bool _indexedThreadListSupported = false;
   bool _nativeForkAtTurn = false;
+  bool _revertUnavailable = false;
   final Set<String> _unsupportedItemHistoryThreads = {};
 
   Future<AgentSession?> _openItemHistory(
@@ -612,6 +614,10 @@ class CodexAgentClient
   @override
   bool get supportsForkAtTurn =>
       kind == AgentKind.codex && isConnected && _nativeForkAtTurn;
+
+  @override
+  bool get supportsRevertAtTurn =>
+      kind == AgentKind.codex && isConnected && !_revertUnavailable;
 
   // Unknown fields may be silently ignored by older app servers. Gate the
   // mutation on the actual initialize handshake, not the configured install
@@ -1419,6 +1425,103 @@ class CodexAgentClient
     );
   }
 
+  Future<Object?> _historyEditRequest(
+    CodexProtocolGeneration scope,
+    CodexRpcRequest request,
+  ) async {
+    const unsupported = '当前 Codex 不支持按回合编辑历史消息，请升级服务器上的 Codex';
+    if (!scope.isCurrent || !supportsRevertAtTurn) {
+      throw UnsupportedError(unsupported);
+    }
+    final response = await _request(request, timeout: threadRequestTimeout);
+    if (!scope.isCurrent) throw StateError('Codex 历史编辑请求已失效');
+    if (response.error?.code == -32601) {
+      _revertUnavailable = true;
+      throw UnsupportedError(unsupported);
+    }
+    return response.resultOrThrow();
+  }
+
+  @override
+  Future<TimelineEntry> firstUserMessageAtTurn({
+    required String threadId,
+    required String turnId,
+  }) async {
+    final scope = _requireScope();
+    // A cached page can begin halfway through a turn. Read from its native
+    // start, without fetching the rest of a long conversation or tool output.
+    String? cursor;
+    final seen = <String>{};
+    var limit = 4;
+    for (var page = 0; page < 8; page++) {
+      final Object? result;
+      try {
+        result = await _historyEditRequest(
+          scope,
+          scope.threadTurnItems(
+            threadId: threadId,
+            turnId: turnId,
+            cursor: cursor,
+            limit: limit,
+          ),
+        );
+      } on CodexResponseTooLargeException {
+        if (limit == 1) rethrow;
+        limit = 1;
+        continue;
+      }
+      if (result is! Map) break;
+      final data = result['data'];
+      if (data is! List || data.isEmpty || data.length > limit) break;
+      for (final record in data) {
+        if (record is! Map ||
+            record['turnId'] != turnId ||
+            (record['threadId'] != null && record['threadId'] != threadId)) {
+          throw StateError('原消息所属回合已变化，请重新打开会话');
+        }
+        final item = record['item'];
+        if (item is! Map<String, Object?> || item['type'] is! String) {
+          throw StateError('无法确认原始消息顺序');
+        }
+        if (item['type'] == 'userMessage') {
+          return CodexPayloadParser.parseEditableUserMessage(
+            item,
+            turnId: turnId,
+          );
+        }
+      }
+      final next = result['nextCursor'];
+      if (next is! String || next.isEmpty || !seen.add(next)) break;
+      cursor = next;
+    }
+    throw StateError('无法确认本回合首条用户消息，请重新打开会话');
+  }
+
+  @override
+  Future<AgentThread> revertAtTurn({
+    required String threadId,
+    required String turnId,
+  }) async {
+    final scope = _requireScope();
+    final request = scope.threadRevert(
+      threadId: threadId,
+      beforeTurnId: turnId,
+    );
+    _reuseRevision++;
+    _reusableThreads.remove(threadId);
+    // This operation is never retried or converted to a turn count. The
+    // returned turns list is empty even when earlier history is retained.
+    final result = await _historyEditRequest(scope, request);
+    final raw = result is Map ? result['thread'] : null;
+    final thread = raw is Map<String, Object?> && raw['id'] == threadId
+        ? CodexPayloadParser.parseThread(raw)
+        : null;
+    if (thread == null || thread.id != threadId) {
+      throw StateError('无法确认回退后的会话，请重新打开会话');
+    }
+    return thread;
+  }
+
   @override
   Future<AgentThread> forkAtTurn({
     required String threadId,
@@ -1747,6 +1850,7 @@ class CodexAgentClient
     _itemHistorySupported = null;
     _indexedThreadListSupported = false;
     _nativeForkAtTurn = false;
+    _revertUnavailable = false;
     _unsupportedItemHistoryThreads.clear();
     _protocol.invalidateGeneration();
     _connected = false;

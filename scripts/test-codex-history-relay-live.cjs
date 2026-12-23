@@ -455,6 +455,37 @@ async function main() {
     assert.deepEqual(ids(await turnSnapshot(threadId)), ids(sourceTurns));
     console.log("Native inclusive fork: historical anchor outside the first page, exact branch prefix, original unchanged.");
 
+    // Edit a synthetic image prompt in the independent branch. Check what
+    // reaches the model and what a new app-server sees after reopening.
+    const editThread = branch.thread.id;
+    const imagePath = path.join(home, "fixture.png");
+    fs.writeFileSync(imagePath, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKUlEQVR4nO3NQQkAAAgEsCtlPo1uCh/CYP+la05FIBAIBAKBQCAQfAkWvdLQPUWZ23MAAAAASUVORK5CYII=", "base64"));
+    async function submit(text, files = []) {
+      const { turn } = await activeClient.rpc("turn/start", {
+        threadId: editThread, input: [{ type: "text", text }, ...files],
+      });
+      assert.equal((await activeClient.completed(editThread, turn.id)).status, "completed");
+      return turn.id;
+    }
+    const oldId = await submit("original image prompt", [{ type: "localImage", path: imagePath }]);
+    const modelImages = () => requests.at(-1).input.filter(i => i.role === "user")
+      .flatMap(i => i.content.filter(p => p.type === "input_image").map(p => p.image_url));
+    const originalImages = modelImages();
+    assert.equal(originalImages.length, 1);
+    const laterId = await submit("later prompt to discard");
+    const first = (await activeClient.rpc("thread/items/list", {
+      threadId: editThread, turnId: oldId, limit: 4, sortDirection: "asc",
+    })).data.find(r => r.item.type === "userMessage");
+    assert.equal(first.turnId, oldId);
+    const images = first.item.content.filter(p => p.type === "localImage");
+    assert.equal(images[0].path, imagePath);
+    const reverted = await activeClient.rpc("thread/revert", { threadId: editThread, beforeTurnId: oldId });
+    assert.equal(reverted.thread.id, editThread);
+    assert.equal((await turnSnapshot(editThread)).at(-1).id, reply.turn.id);
+    const editedId = await submit("edited image prompt", images);
+    assert.deepEqual(modelImages(), originalImages);
+    assert(!JSON.stringify(requests.at(-1).input).match(/original image prompt|later prompt to discard/));
+
     async function startHeldTurn(text) {
       const before = heldResponses.length;
       holdNextResponse = true;
@@ -490,6 +521,10 @@ async function main() {
       threadId: branch.thread.id, excludeTurns: true,
     })).thread.name, branchName, "A fresh native process must resume the persisted branch name");
     await checkBranchNames("reopen");
+    const reopened = ids(await turnSnapshot(editThread));
+    assert.equal(reopened.at(-1), editedId);
+    assert(!reopened.includes(oldId) && !reopened.includes(laterId));
+    console.log("Native edit: prior turns and image preserved, replaced turn and suffix absent after restart.");
     console.log("Native numbered fork name: parent unchanged, branch searchable by its persisted name immediately and after a fresh process reopens it.");
     await activeClient.stop();
     activeClient = null;

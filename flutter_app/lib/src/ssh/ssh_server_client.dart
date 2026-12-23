@@ -72,6 +72,12 @@ abstract interface class RemoteServerImageClient {
   });
 }
 
+/// Check existing attachment references before editing server-side history.
+/// This does not download, upload, or otherwise change the files.
+abstract interface class RemoteServerAttachmentCheckClient {
+  Future<void> checkRemoteAttachments(List<String> paths);
+}
+
 /// Optional bounded SFTP capability used to stage local attachments on the
 /// connected server before an Agent turn references them.
 abstract interface class RemoteServerAttachmentClient {
@@ -195,6 +201,7 @@ class DartSshServerClient
     implements
         RemoteServerClient,
         RemoteServerImageClient,
+        RemoteServerAttachmentCheckClient,
         RemoteServerAttachmentClient,
         RemoteServerFileClient,
         RemoteServerFileManagerClient,
@@ -911,6 +918,33 @@ class DartSshServerClient
       }
     } finally {
       await sftp.close();
+    }
+  }
+
+  @override
+  Future<void> checkRemoteAttachments(List<String> paths) async {
+    if (paths.isEmpty) return;
+    try {
+      final uniquePaths = paths.toSet();
+      for (final path in uniquePaths) {
+        _validateRemoteFileDownloadRequest(path, maxRemoteAttachmentBytes);
+      }
+      final sftp = await requireSshClient().sftp();
+      try {
+        for (final path in uniquePaths) {
+          final attrs = await sftp.stat(path, followLink: false);
+          if (!attrs.isFile || (attrs.size ?? 0) <= 0) {
+            throw StateError('原附件不是非空普通文件');
+          }
+          // Metadata alone does not establish read permission.
+          final file = await sftp.open(path, mode: SftpFileOpenMode.read);
+          await file.close();
+        }
+      } finally {
+        await sftp.close();
+      }
+    } catch (_) {
+      throw StateError('无法读取原附件，请确认文件仍存在、非空且可读');
     }
   }
 

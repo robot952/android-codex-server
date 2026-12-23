@@ -383,6 +383,7 @@ const Set<String> codexKnownNotificationMethods = <String>{
   'turn/completed',
   'turn/diff/updated',
   'thread/status/changed',
+  'thread/reverted',
   'thread/tokenUsage/updated',
   'thread/name/updated',
   'thread/goal/updated',
@@ -822,6 +823,40 @@ final class CodexProtocolGeneration {
     return request(
       'thread/archive',
       params: <String, Object?>{'threadId': threadId},
+    );
+  }
+
+  CodexRpcRequest threadTurnItems({
+    required String threadId,
+    required String turnId,
+    String? cursor,
+    int limit = 4,
+  }) {
+    _requireNonEmpty(threadId, 'threadId');
+    _requireNonEmpty(turnId, 'turnId');
+    if (cursor != null) _requireNonEmpty(cursor, 'cursor');
+    if (limit <= 0) throw ArgumentError.value(limit, 'limit');
+    return request(
+      'thread/items/list',
+      params: {
+        'threadId': threadId,
+        'turnId': turnId,
+        'sortDirection': 'asc',
+        'limit': limit,
+        'cursor': ?cursor,
+      },
+    );
+  }
+
+  CodexRpcRequest threadRevert({
+    required String threadId,
+    required String beforeTurnId,
+  }) {
+    _requireNonEmpty(threadId, 'threadId');
+    _requireNonEmpty(beforeTurnId, 'beforeTurnId');
+    return request(
+      'thread/revert',
+      params: {'threadId': threadId, 'beforeTurnId': beforeTurnId},
     );
   }
 
@@ -1644,6 +1679,46 @@ abstract final class CodexPayloadParser {
         );
       }),
     );
+  }
+
+  /// History display tolerates incomplete previews. Replaying a user input
+  /// after a destructive edit must never discard part of the original input.
+  static TimelineEntry parseEditableUserMessage(
+    Map<String, Object?> item, {
+    required String turnId,
+  }) {
+    final id = item['id'];
+    final content = item['content'];
+    if (item['type'] != 'userMessage' ||
+        id is! String ||
+        id.trim().isEmpty ||
+        id.length > codexMaxThreadFieldChars ||
+        content is! List ||
+        content.isEmpty ||
+        content.length > _maxTimelineItemsPerTurn) {
+      throw StateError('无法确认原始用户消息');
+    }
+    for (final input in content) {
+      if (input is Map && input['type'] == 'text' && input['text'] is String) {
+        final text = input['text'] as String;
+        if (text.length <= codexMaxTimelineTextChars) continue;
+      }
+      if (input is Map && input['type'] == 'localImage') {
+        final path = input['path'];
+        if (path is String &&
+            path.trim().isNotEmpty &&
+            path.length <= codexMaxThreadFieldChars) {
+          continue;
+        }
+      }
+      throw StateError('原消息含无法完整重发的内容，请重新发送');
+    }
+    final entry = _parseUserMessage(item: item, id: id, turnId: turnId);
+    if (entry.text.endsWith(codexTextTruncationMarker) ||
+        entry.attachments.any((value) => value.remotePath.trim().isEmpty)) {
+      throw StateError('原消息内容不完整，请重新发送');
+    }
+    return entry;
   }
 
   static TimelineEntry? parseItem(

@@ -142,6 +142,14 @@ extension MessageQueueController on AppController {
     if (mounted) state = state.copyWith();
   }
 
+  AppUiState _messageSettings() => AppUiState(
+    selectedModel: state.selectedModel,
+    selectedEffort: state.selectedEffort,
+    models: state.models,
+    approvalMode: state.approvalMode,
+    sandbox: state.sandbox,
+  );
+
   Future<void> _enqueueComposerMessage({String? text}) async {
     await _ensureInitialized();
     if (!mounted ||
@@ -163,6 +171,7 @@ extension MessageQueueController on AppController {
       agent: state.activeAgent,
     );
     final storageKey = threadPreferenceKey(profile.id, key.agent, thread.id);
+    if (_historyEdits.contains(storageKey)) return;
     final existing = _messageQueues[storageKey];
     if (existing != null && !_queueProfileMatches(existing)) {
       state = state.copyWith(error: '服务器配置已改变，请先删除旧队列再重新发送');
@@ -213,13 +222,7 @@ extension MessageQueueController on AppController {
       ),
       // Capture only send configuration. Do not retain the full transcript,
       // profile collection or another thread's attachment payloads per item.
-      AppUiState(
-        selectedModel: state.selectedModel,
-        selectedEffort: state.selectedEffort,
-        models: state.models,
-        approvalMode: state.approvalMode,
-        sandbox: state.sandbox,
-      ),
+      _messageSettings(),
       restoreComposer: sendImmediately,
       visibleInQueue: !sendImmediately,
       originalDraft: draftBeforeSend,
@@ -442,6 +445,12 @@ extension MessageQueueController on AppController {
       return;
     }
     final turn = _notificationMap(message.params['turn']);
+    // The revert acknowledgement may arrive after the replacement has
+    // acquired the dispatch lease. It belongs to the previous history.
+    if (message.method == 'thread/reverted' &&
+        _historyEdits.contains(queue.storageKey)) {
+      return;
+    }
     final turnId = _notificationString(turn, const ['id', 'turnId', 'turn_id'])
         .ifEmpty(
           () =>

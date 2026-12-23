@@ -101,6 +101,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
   bool _preparingAttachments = false;
   int _attachmentSelectionGeneration = 0;
   int _copyIntent = 0;
+  TimelineEntry? _editingMessage;
   final _copyMenuAnchor = GlobalKey();
   int? _pendingMarkdown;
   String? _imageLoadingPath;
@@ -168,6 +169,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
           _attachmentSelectionGeneration += 1;
           _copyIntent += 1;
           _pendingMarkdown = null;
+          _editingMessage = null;
         }
       },
     );
@@ -189,6 +191,12 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     final backTooltip = state.screen == AppScreen.agentWork
         ? '返回上级会话'
         : '返回会话列表';
+    if (_editingMessage != null &&
+        (readOnly ||
+            (_displayTimelineSource != state.timeline &&
+                !state.timeline.contains(_editingMessage)))) {
+      _editingMessage = null;
+    }
     _syncDraft(state);
     _syncDisplayTimeline(state.timeline, state.activeThread?.id);
     _syncViewport(state, MediaQuery.viewInsetsOf(context).bottom);
@@ -360,6 +368,39 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                       ? controller.isCompletedTurn
                       : null,
                   showFork: controller.supportsActiveThreadFork,
+                  editing: _editingMessage != null,
+                  buildUserMessage: (entry, leadingActions) {
+                    if (entry == _editingMessage) {
+                      return _HistoryMessageEditor(
+                        entry: entry,
+                        canSend: controller.canEditUserMessage(entry),
+                        onCancel: () => setState(() => _editingMessage = null),
+                        onSend: (text) =>
+                            _sendEdit(state, controller, entry, text),
+                        attachments: _messageAttachments(entry),
+                      );
+                    }
+                    return _UserMessageTimelineCard(
+                      entry: entry,
+                      leadingActions: leadingActions,
+                      attachments: _messageAttachments(entry),
+                      onTextSelectionChanged: _pauseFollowOutputForSelection,
+                      onCopy:
+                          entry.text.trim().isNotEmpty &&
+                              entry.detailsItemId.isEmpty
+                          ? () => _copyUserMessage(entry)
+                          : null,
+                      onEdit:
+                          _editingMessage == null &&
+                              !_preparingAttachments &&
+                              controller.canEditUserMessage(entry)
+                          ? () {
+                              _composerFocus.unfocus();
+                              setState(() => _editingMessage = entry);
+                            }
+                          : null,
+                    );
+                  },
                   canCopyAtTurn: (turnId) =>
                       controller.finalReplyForTurn(turnId) != null,
                   onCopyAtTurn: (turnId) => _copyTurnReply(controller, turnId),
@@ -388,6 +429,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                   bottomGap: _transcriptBottomGap,
                   onRefreshStart: _preparePagination,
                   showJumpToBottom:
+                      _editingMessage == null &&
                       state.timeline.isNotEmpty &&
                       !_followOutput &&
                       _canScrollForward,
@@ -411,7 +453,9 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                   allowTakeover: state.activeAgent == AgentKind.codex,
                   onTakeover: () => _confirmForceTakeover(controller),
                 ),
-              if (!readOnly)
+              if (_editingMessage != null)
+                SizedBox(height: MediaQuery.viewInsetsOf(context).bottom)
+              else if (!readOnly)
                 _Composer(
                   state: state,
                   controller: _composerController,
@@ -719,6 +763,47 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
       confirmLabel: '继续撤销',
     );
     if (confirmed) await controller.rollbackActiveThread();
+  }
+
+  Widget? _messageAttachments(TimelineEntry entry) {
+    if (entry.attachments.isEmpty) return null;
+    return Wrap(
+      spacing: 6,
+      runSpacing: 6,
+      children: [
+        for (final attachment in entry.attachments)
+          _AttachmentChip(
+            attachment: attachment,
+            loading: _imageLoadingPath == attachment.remotePath,
+            onOpenImage: _openRemoteImage,
+          ),
+      ],
+    );
+  }
+
+  Future<void> _copyUserMessage(TimelineEntry entry) async {
+    final intent = ++_copyIntent;
+    try {
+      await Clipboard.setData(ClipboardData(text: entry.text));
+      if (mounted && intent == _copyIntent) _showNotice(context, '已复制消息');
+    } catch (_) {
+      if (mounted && intent == _copyIntent) _showNotice(context, '复制消息失败，请重试');
+    }
+  }
+
+  Future<bool> _sendEdit(
+    AppUiState source,
+    AppController controller,
+    TimelineEntry entry,
+    String text,
+  ) async {
+    if (!_onConversation(source) || entry != _editingMessage) return false;
+    final accepted = await controller.editUserMessage(entry, text);
+    if (accepted && _onConversation(source)) {
+      setState(() => _editingMessage = null);
+      _jumpToBottom();
+    }
+    return accepted;
   }
 
   Future<void> _copyTurnReply(AppController controller, String turnId) async {
@@ -1375,6 +1460,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     final signature = Object.hash(
       threadId,
       state.timeline.length,
+      _editingMessage?.id,
       last?.id,
       last?.text.length,
       last?.output.length,
@@ -2763,6 +2849,8 @@ class _Transcript extends StatelessWidget {
     required this.turnEnds,
     required this.showTurnActions,
     required this.showFork,
+    required this.editing,
+    required this.buildUserMessage,
     required this.canCopyAtTurn,
     required this.onCopyAtTurn,
     required this.canForkAtTurn,
@@ -2796,6 +2884,8 @@ class _Transcript extends StatelessWidget {
   final Map<int, String> turnEnds;
   final bool Function(String)? showTurnActions;
   final bool showFork;
+  final bool editing;
+  final Widget Function(TimelineEntry, Widget?) buildUserMessage;
   final bool Function(String) canCopyAtTurn;
   final ValueChanged<String> onCopyAtTurn;
   final bool Function(String) canForkAtTurn;
@@ -2829,9 +2919,11 @@ class _Transcript extends StatelessWidget {
             (!state.submitting && state.approvalQueue.isEmpty));
     Widget buildRow(TimelineRenderRow row, {Widget? leadingActions}) =>
         switch (row) {
+          TimelineEntryRenderRow(:final entry)
+              when entry.kind == TimelineKind.userMessage =>
+            buildUserMessage(entry, leadingActions),
           TimelineEntryRenderRow(:final entry) => _TimelineCard(
             entry: entry,
-            leadingActions: leadingActions,
             onOpenImage: onOpenImage,
             imageLoadingPath: imageLoadingPath,
             onOpenRemoteFile: onOpenRemoteFile,
@@ -3029,9 +3121,11 @@ class _Transcript extends StatelessWidget {
         anchor: 1,
         controller: controller,
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        physics: const BouncingScrollPhysics(
-          parent: AlwaysScrollableScrollPhysics(),
-        ),
+        physics: editing
+            ? const _EditingPhysics(parent: AlwaysScrollableScrollPhysics())
+            : const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
         slivers: [
           buildItemsSliver(),
           SliverToBoxAdapter(child: SizedBox(height: bottomGap)),
@@ -3648,7 +3742,6 @@ class _TurnForkGlyph extends CustomPainter {
 class _TimelineCard extends StatelessWidget {
   const _TimelineCard({
     required this.entry,
-    required this.leadingActions,
     required this.onOpenImage,
     required this.imageLoadingPath,
     required this.onOpenRemoteFile,
@@ -3661,7 +3754,6 @@ class _TimelineCard extends StatelessWidget {
   });
 
   final TimelineEntry entry;
-  final Widget? leadingActions;
   final _OpenRemoteImage onOpenImage;
   final String? imageLoadingPath;
   final Future<void> Function(String path) onOpenRemoteFile;
@@ -3682,15 +3774,6 @@ class _TimelineCard extends StatelessWidget {
           if (entry.text.isNotEmpty) Text(entry.text),
           _HistoryDetailsLoader(entry: entry, automatic: false),
         ],
-      );
-    }
-    if (entry.kind == TimelineKind.userMessage) {
-      return _UserMessageTimelineCard(
-        entry: entry,
-        leadingActions: leadingActions,
-        onOpenImage: onOpenImage,
-        imageLoadingPath: imageLoadingPath,
-        onTextSelectionChanged: onTextSelectionChanged,
       );
     }
     if (entry.kind == TimelineKind.agentMessage) {
@@ -3769,15 +3852,17 @@ class _UserMessageTimelineCard extends StatelessWidget {
   const _UserMessageTimelineCard({
     required this.entry,
     required this.leadingActions,
-    required this.onOpenImage,
-    required this.imageLoadingPath,
+    required this.attachments,
+    required this.onEdit,
+    required this.onCopy,
     required this.onTextSelectionChanged,
   });
 
   final TimelineEntry entry;
   final Widget? leadingActions;
-  final _OpenRemoteImage onOpenImage;
-  final String? imageLoadingPath;
+  final Widget? attachments;
+  final VoidCallback? onEdit;
+  final VoidCallback? onCopy;
   final VoidCallback onTextSelectionChanged;
 
   @override
@@ -3802,20 +3887,9 @@ class _UserMessageTimelineCard extends StatelessWidget {
               ),
             if (entry.detailsItemId.isNotEmpty)
               _HistoryDetailsLoader(entry: entry, automatic: false),
-            if (entry.attachments.isNotEmpty) ...[
+            if (attachments != null) ...[
               if (entry.text.isNotEmpty) const SizedBox(height: 8),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final attachment in entry.attachments)
-                    _AttachmentChip(
-                      attachment: attachment,
-                      loading: imageLoadingPath == attachment.remotePath,
-                      onOpenImage: onOpenImage,
-                    ),
-                ],
-              ),
+              attachments!,
             ],
           ],
         ),
@@ -3831,17 +3905,237 @@ class _UserMessageTimelineCard extends StatelessWidget {
         Expanded(
           child: Align(
             alignment: Alignment.centerRight,
-            child: leadingActions != null
-                ? bubble
-                : ConstrainedBox(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.end,
+              children: [
+                if (leadingActions != null)
+                  bubble
+                else
+                  ConstrainedBox(
                     constraints: BoxConstraints(
                       maxWidth: MediaQuery.sizeOf(context).width * 0.80,
                     ),
                     child: bubble,
                   ),
+                if (onEdit != null || onCopy != null)
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (onCopy != null)
+                        IconButton(
+                          key: Key('copy-user-message-${entry.id}'),
+                          tooltip: '复制消息',
+                          color: codexMuted,
+                          style: _turnActionStyle,
+                          onPressed: onCopy,
+                          icon: const Icon(
+                            Icons.copy_outlined,
+                            size: _turnActionIconSize,
+                          ),
+                        ),
+                      if (onEdit != null)
+                        IconButton(
+                          key: Key('edit-user-message-${entry.id}'),
+                          tooltip: '编辑消息',
+                          color: codexMuted,
+                          style: _turnActionStyle,
+                          onPressed: onEdit,
+                          icon: const Icon(
+                            Icons.edit_outlined,
+                            size: _turnActionIconSize,
+                          ),
+                        ),
+                    ],
+                  ),
+              ],
+            ),
           ),
         ),
       ],
+    );
+  }
+}
+
+// Flutter's implicit reveal computes the wrong offset for a field in the
+// reverse sliver above our center. While editing, position the complete editor
+// from its painted bounds instead. Manual scrolling and text scrolling remain.
+class _EditingPhysics extends BouncingScrollPhysics {
+  const _EditingPhysics({super.parent});
+
+  @override
+  bool get allowImplicitScrolling => false;
+
+  @override
+  _EditingPhysics applyTo(ScrollPhysics? ancestor) =>
+      _EditingPhysics(parent: buildParent(ancestor));
+}
+
+class _HistoryMessageEditor extends StatefulWidget {
+  const _HistoryMessageEditor({
+    required this.entry,
+    required this.canSend,
+    required this.attachments,
+    required this.onCancel,
+    required this.onSend,
+  });
+
+  final TimelineEntry entry;
+  final bool canSend;
+  final Widget? attachments;
+  final VoidCallback onCancel;
+  final Future<bool> Function(String text) onSend;
+
+  @override
+  State<_HistoryMessageEditor> createState() => _HistoryMessageEditorState();
+}
+
+class _HistoryMessageEditorState extends State<_HistoryMessageEditor>
+    with AutomaticKeepAliveClientMixin {
+  late final _text = TextEditingController(text: widget.entry.text);
+  final _focus = FocusNode();
+  bool _sending = false;
+  bool _failed = false;
+  double? _lastInset;
+
+  @override
+  bool get wantKeepAlive => true;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final inset = MediaQuery.viewInsetsOf(context).bottom;
+    if (_lastInset == null || (inset > (_lastInset ?? 0) && _focus.hasFocus)) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          final box = context.findRenderObject() as RenderBox;
+          final scrollable = Scrollable.of(context);
+          final viewport = scrollable.context.findRenderObject() as RenderBox;
+          final top = box.localToGlobal(Offset.zero, ancestor: viewport).dy;
+          final space = viewport.size.height - box.size.height;
+          if (!top.isFinite || (top >= 0 && top <= space)) return;
+          final position = scrollable.position;
+          final target = position.pixels + top - (space > 0 ? space * 0.35 : 0);
+          position.jumpTo(
+            target.clamp(position.minScrollExtent, position.maxScrollExtent),
+          );
+        }
+      });
+    }
+    _lastInset = inset;
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _submit() async {
+    if (_sending || !widget.canSend || _text.text.trim().isEmpty) return;
+    _focus.unfocus();
+    setState(() {
+      _sending = true;
+      _failed = false;
+    });
+    bool accepted;
+    try {
+      accepted = await widget.onSend(_text.text);
+    } on Exception {
+      accepted = false;
+    }
+    if (mounted) {
+      setState(() {
+        _sending = false;
+        _failed = !accepted;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    super.build(context);
+    final id = widget.entry.id;
+    return Material(
+      color: _workPopupSurface,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 12, 12, 8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            TextField(
+              key: Key('edit-user-message-input-$id'),
+              controller: _text,
+              focusNode: _focus,
+              autofocus: true,
+              readOnly: _sending,
+              minLines: 2,
+              maxLines: 5,
+              textInputAction: TextInputAction.newline,
+              decoration: const InputDecoration(
+                hintText: '编辑消息',
+                filled: false,
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.zero,
+              ),
+            ),
+            if (widget.attachments != null) ...[
+              const SizedBox(height: 8),
+              widget.attachments!,
+            ],
+            const SizedBox(height: 8),
+            Text(
+              '发送后会清除这条消息之后的对话，不会还原文件。',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
+            if (_failed)
+              const Text('发送未完成，可重试或取消', style: TextStyle(color: codexRed)),
+            const SizedBox(height: 4),
+            Align(
+              alignment: Alignment.centerRight,
+              child: Wrap(
+                alignment: WrapAlignment.end,
+                spacing: 6,
+                children: [
+                  OutlinedButton(
+                    key: Key('edit-user-message-cancel-$id'),
+                    onPressed: _sending ? null : widget.onCancel,
+                    style: OutlinedButton.styleFrom(foregroundColor: codexText),
+                    child: const Text('取消'),
+                  ),
+                  ValueListenableBuilder<TextEditingValue>(
+                    valueListenable: _text,
+                    builder: (context, value, _) => FilledButton(
+                      key: Key('edit-user-message-send-$id'),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF097BCC),
+                        foregroundColor: Colors.white,
+                      ),
+                      onPressed:
+                          _sending ||
+                              !widget.canSend ||
+                              value.text.trim().isEmpty
+                          ? null
+                          : _submit,
+                      child: _sending
+                          ? const SizedBox.square(
+                              dimension: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Text('发送'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

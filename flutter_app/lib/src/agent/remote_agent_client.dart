@@ -262,6 +262,22 @@ abstract interface class RemoteAgentThreadForkClient {
   });
 }
 
+/// Revert a native turn and its successors in the same thread. An edit must
+/// target the first user item: steering messages share the enclosing turn.
+abstract interface class RemoteAgentThreadRevertClient {
+  bool get supportsRevertAtTurn;
+
+  Future<TimelineEntry> firstUserMessageAtTurn({
+    required String threadId,
+    required String turnId,
+  });
+
+  Future<AgentThread> revertAtTurn({
+    required String threadId,
+    required String turnId,
+  });
+}
+
 /// Optional capability for app-server initiated approvals and user input.
 abstract interface class RemoteAgentApprovalClient {
   Future<void> answerApproval(

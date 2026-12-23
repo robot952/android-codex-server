@@ -43,10 +43,64 @@ class _SftpSshClient implements SSHClient {
   _SftpSshClient(this.client);
 
   final SftpClient client;
+  int requests = 0;
 
   @override
-  Future<SftpClient> sftp() async => client;
+  Future<SftpClient> sftp() async {
+    requests++;
+    return client;
+  }
 
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AttachmentSftpClient implements SftpClient {
+  final events = <String>[];
+
+  @override
+  Future<SftpFileAttrs> stat(String path, {bool followLink = true}) async {
+    events.add('stat $path $followLink');
+    if (path == '/missing') {
+      throw SftpStatusError(SftpStatusCode.noSuchFile, 'Missing');
+    }
+    return SftpFileAttrs(
+      size: path == '/empty' ? 0 : 8,
+      mode: SftpFileMode.value(switch (path) {
+        '/dir' => 0x4000,
+        '/link' => 0xa000,
+        _ => 0x8000,
+      }),
+    );
+  }
+
+  @override
+  Future<SftpFile> open(
+    String path, {
+    SftpFileOpenMode mode = SftpFileOpenMode.read,
+  }) async {
+    events.add('open $path');
+    if (mode != SftpFileOpenMode.read || path == '/denied') {
+      throw SftpStatusError(SftpStatusCode.permissionDenied, 'Denied');
+    }
+    return _AttachmentFile(() => events.add('close $path'));
+  }
+
+  @override
+  Future<void> close() async => events.add('close sftp');
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _AttachmentFile implements SftpFile {
+  _AttachmentFile(this.onClose);
+  final void Function() onClose;
+
+  @override
+  Future<void> close() async => onClose();
+
+  // Any attempt to read or write bytes must fail the check.
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -238,6 +292,51 @@ class _FakeSshSession implements SSHSession {
 }
 
 void main() {
+  test(
+    'attachment preflight opens each file once without downloading',
+    () async {
+      final sftp = _AttachmentSftpClient();
+      final ssh = _SftpSshClient(sftp);
+      final client = _ConnectedTestClient(ssh);
+      await client.checkRemoteAttachments([]);
+      await expectLater(
+        client.checkRemoteAttachments(['relative']),
+        throwsStateError,
+      );
+      expect(ssh.requests, 0);
+      await client.checkRemoteAttachments(['/a', '/b', '/a']);
+      expect(ssh.requests, 1);
+      expect(sftp.events, [
+        'stat /a false',
+        'open /a',
+        'close /a',
+        'stat /b false',
+        'open /b',
+        'close /b',
+        'close sftp',
+      ]);
+    },
+  );
+
+  test('invalid or unreadable attachments abort and close SFTP', () async {
+    for (final path in ['/missing', '/dir', '/link', '/empty', '/denied']) {
+      final sftp = _AttachmentSftpClient();
+      final client = _ConnectedTestClient(_SftpSshClient(sftp));
+      await expectLater(
+        client.checkRemoteAttachments(['/valid', path, '/later']),
+        throwsStateError,
+      );
+      expect(sftp.events, [
+        'stat /valid false',
+        'open /valid',
+        'close /valid',
+        'stat $path false',
+        if (path == '/denied') 'open /denied',
+        'close sftp',
+      ]);
+    }
+  });
+
   for (final directory in <bool>[false, true]) {
     test(
       'copy preserves a concurrently created ${directory ? 'directory' : 'file'}',

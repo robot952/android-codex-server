@@ -132,6 +132,33 @@ class _GatedResumeAgent extends _ReadOnlyFakeAgent
   }
 }
 
+class _RevertAgent extends _GatedResumeAgent
+    implements RemoteAgentThreadRevertClient {
+  _RevertAgent(super.kind);
+
+  @override
+  bool get supportsRevertAtTurn => true;
+
+  final result = Completer<AgentThread>();
+
+  @override
+  Future<TimelineEntry> firstUserMessageAtTurn({
+    required String threadId,
+    required String turnId,
+  }) async => TimelineEntry(
+    kind: TimelineKind.userMessage,
+    id: 'user',
+    turnId: turnId,
+    text: threadId,
+  );
+
+  @override
+  Future<AgentThread> revertAtTurn({
+    required String threadId,
+    required String turnId,
+  }) => result.future;
+}
+
 class _DurableFakeAgent extends _FakeAgent
     implements RemoteAgentDurableSessionClient {
   _DurableFakeAgent(super.kind);
@@ -895,6 +922,66 @@ void main() {
     expect(original.closed, isFalse);
     expect(original.connectCount, 1);
   });
+
+  test(
+    'history edits require a current Codex connection and matching reply',
+    () async {
+      final hosts = ServerConnectionManager(clientFactory: _FakeHost.new);
+      final agents = <AgentKind, _RevertAgent>{};
+      final manager = AgentConnectionManager(
+        hosts,
+        clientFactory: (kind) => agents[kind] = _RevertAgent(kind),
+      );
+      addTearDown(() async {
+        await manager.close();
+        await hosts.close();
+      });
+      const key = AgentConnectionKey(
+        profileId: 'first',
+        agent: AgentKind.codex,
+      );
+      const other = AgentConnectionKey(
+        profileId: 'first',
+        agent: AgentKind.openCode,
+      );
+      expect(manager.supportsRevertAtTurn(key), isFalse);
+      await hosts.connect(_first);
+      await manager.connect(_first, other.agent);
+      expect(manager.supportsRevertAtTurn(other), isFalse);
+      await expectLater(
+        manager.revertAtTurn(other, threadId: 'thread', turnId: 'turn'),
+        throwsUnsupportedError,
+      );
+      await manager.connect(_first, key.agent);
+      expect(manager.supportsRevertAtTurn(key), isTrue);
+      final item = await manager.firstUserMessageAtTurn(
+        key,
+        threadId: 'thread',
+        turnId: 'turn',
+      );
+      expect(item.turnId, 'turn');
+      expect(item.text, 'thread');
+      final client = agents[key.agent]!;
+      final stale = manager.revertAtTurn(
+        key,
+        threadId: 'thread',
+        turnId: 'turn',
+      );
+      client.remoteGeneration++;
+      client.result.complete(const AgentThread(id: 'thread'));
+      await expectLater(stale, throwsStateError);
+      await expectLater(
+        manager.revertAtTurn(key, threadId: 'wrong', turnId: 'turn'),
+        throwsStateError,
+      );
+      final current = await manager.revertAtTurn(
+        key,
+        threadId: 'thread',
+        turnId: 'turn',
+      );
+      expect(current.id, 'thread');
+    },
+  );
 
   test(
     'forwards all thread mutations to the connected mutation client',
