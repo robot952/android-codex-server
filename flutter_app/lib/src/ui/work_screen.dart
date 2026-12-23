@@ -1923,10 +1923,11 @@ class _ModelManagerSheet extends ConsumerWidget {
       }
     }
     final settings = profile?.modelSettings(state.activeAgent);
-    final customModels = editableCustomModelDefinitions(
-      state.models,
-      settings?.customModels ?? const <CustomModelDefinition>[],
-    );
+    final storedModels =
+        settings?.customModels ?? const <CustomModelDefinition>[];
+    final customModels = state.activeAgent == AgentKind.codex
+        ? storedModels
+        : editableCustomModelDefinitions(state.models, storedModels);
     final remoteModels = state.models
         .where((model) => !model.isCustom)
         .toList(growable: false);
@@ -2022,7 +2023,11 @@ class _ModelManagerSheet extends ConsumerWidget {
                             ),
                         ],
                         if (remoteModels.isNotEmpty) ...[
-                          const _ModelSectionTitle('远端模型'),
+                          _ModelSectionTitle(
+                            state.activeAgent == AgentKind.codex
+                                ? 'Codex 内置模型'
+                                : '远端模型',
+                          ),
                           for (final model in remoteModels)
                             _RemoteModelRow(
                               model: model,

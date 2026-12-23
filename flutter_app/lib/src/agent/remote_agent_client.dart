@@ -353,6 +353,11 @@ abstract interface class RemoteAgentGlobalSettingsClient {
   });
 }
 
+/// Adapters that can identify built-in models before model/list completes.
+abstract interface class RemoteAgentNativeModelClient {
+  bool isNativeModel(String modelId);
+}
+
 /// Optional capability for listing models exposed by the configured HTTP API.
 /// The request runs through the connected server so its network and proxy
 /// settings match the Agent runtime.

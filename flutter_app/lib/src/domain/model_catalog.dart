@@ -155,15 +155,14 @@ ResolvedModelSelection resolveModelSelection(
       break;
     }
   }
-  // Keep a persisted custom/provider model when the remote catalog is
-  // temporarily incomplete (including an empty first response). It may be
-  // registered by the next connection refresh, so falling back to the server
-  // default here would silently change the user's session configuration.
+  // An empty list can mean the first request is still pending. Once Codex
+  // has a catalogue, only its native and manually saved models are eligible.
+  // A slash alone is not evidence of a manual addition.
   if (selected == null &&
       preferred.isNotEmpty &&
       (agent == AgentKind.claudeCode ||
           models.isEmpty ||
-          preferred.contains('/'))) {
+          (agent != AgentKind.codex && preferred.contains('/')))) {
     return ResolvedModelSelection(
       model: preferred,
       effort: requestedEffort.isEmpty ? null : requestedEffort,

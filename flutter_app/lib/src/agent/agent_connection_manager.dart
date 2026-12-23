@@ -91,6 +91,20 @@ class AgentConnectionManager {
   AgentCapabilities capabilities(AgentConnectionKey key) =>
       _entries[key]?.client.capabilities ?? AgentCapabilities.none;
 
+  // This check must use the live profile. A queued message can predate a
+  // manual model addition or removal without changing the SSH generation.
+  bool allowsModel(AgentConnectionKey key, String modelId) {
+    final entry = _entries[key];
+    if (entry == null || key.agent != AgentKind.codex) return true;
+    final client = entry.client;
+    if (client is! RemoteAgentNativeModelClient) return true;
+    return (client as RemoteAgentNativeModelClient).isNativeModel(modelId) ||
+        entry.profile
+            .modelSettings(key.agent)
+            .customModels
+            .any((definition) => definition.modelId.trim() == modelId);
+  }
+
   Future<AgentRuntimeInspection> inspectRuntime(
     ServerProfile profile,
     AgentKind agent,

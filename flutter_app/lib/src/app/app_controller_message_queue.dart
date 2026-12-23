@@ -577,11 +577,20 @@ extension MessageQueueController on AppController {
       }
       final settings = entry.settings;
       final modelSettings = queue.profile.modelSettings(queue.key.agent);
-      final model = settings.selectedModel?.trim().isNotEmpty == true
-          ? settings.selectedModel
-          : modelSettings.preferredModel.trim().isEmpty
-          ? null
-          : modelSettings.preferredModel.trim();
+      final model = _modelForRequest(
+        queue.key,
+        settings.selectedModel,
+        modelSettings.preferredModel,
+      );
+      if (!steer &&
+          queue.key.agent == AgentKind.codex &&
+          settings.selectedModel != null &&
+          model != settings.selectedModel &&
+          settings.models.any(
+            (m) => m.isCustom && modelWireName(m) == settings.selectedModel,
+          )) {
+        throw StateError('排队时选择的自定义模型已删除，请重新添加模型或取回消息后再发送');
+      }
       if (!steer &&
           queue.key.agent == AgentKind.openCode &&
           (modelSettings.customModels.any(

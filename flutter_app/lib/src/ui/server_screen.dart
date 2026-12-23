@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../agent/remote_version_catalog.dart';
 import '../app/app_controller.dart';
 import '../domain/install_progress_format.dart';
 import '../domain/models.dart';
@@ -22,6 +23,7 @@ import 'diagnostic_log_sheet.dart';
 import 'red_power_button.dart';
 import 'server_metrics_strip.dart';
 import 'theme.dart';
+import 'version_network_field.dart';
 
 const _promotionUrl = 'https://ai2api.vip';
 const _maxPrivateKeyBytes = 1024 * 1024;
@@ -36,6 +38,7 @@ class ServerScreen extends ConsumerStatefulWidget {
 class _ServerScreenState extends ConsumerState<ServerScreen> {
   ServerProfile? _draft;
   ServerProfile? _initialDraft;
+  VersionNetwork _versionNetwork = VersionNetwork.server;
   bool _editorVisible = false;
   bool _advanced = false;
   bool _passwordVisible = false;
@@ -117,41 +120,28 @@ class _ServerScreenState extends ConsumerState<ServerScreen> {
                       advanced: _advanced,
                       passwordVisible: _passwordVisible,
                       isExisting: _existingDraft(state),
-                      codexVersions: state.codexVersions,
-                      codexVersionsLoading: state.codexVersionsLoading,
-                      codexVersionsError: state.codexVersionsError,
-                      openCodeVersions: state.openCodeVersions,
-                      openCodeVersionsLoading: state.openCodeVersionsLoading,
-                      openCodeVersionsError: state.openCodeVersionsError,
-                      claudeCodeVersions: state.claudeCodeVersions,
-                      claudeCodeVersionsLoading:
-                          state.claudeCodeVersionsLoading,
-                      claudeCodeVersionsError: state.claudeCodeVersionsError,
-                      onRefreshCodexVersions: () {
-                        final profileId = _draft?.id;
-                        if (profileId != null && profileId.isNotEmpty) {
-                          ref
-                              .read(appControllerProvider.notifier)
-                              .refreshCodexVersions(profileId);
-                        }
+                      versionNetwork: _canQueryServer(state)
+                          ? _versionNetwork
+                          : null,
+                      onNetworkChanged: (value) {
+                        _cancelVersionQueries();
+                        setState(() => _versionNetwork = value);
                       },
-                      onRefreshOpenCodeVersions: () {
-                        final profileId = _draft?.id;
-                        if (profileId != null && profileId.isNotEmpty) {
-                          ref
-                              .read(appControllerProvider.notifier)
-                              .refreshOpenCodeVersions(profileId);
+                      codex: _catalog(AgentKind.codex),
+                      openCode: _catalog(AgentKind.openCode),
+                      claude: _catalog(AgentKind.claudeCode),
+                      onRefresh: _refreshVersions,
+                      onChanged: (value) {
+                        final draft = _draft;
+                        if (draft != null &&
+                            (!draft.hasSameConnectionIdentity(value) ||
+                                (draft.proxyUrl != value.proxyUrl &&
+                                    _versionNetwork ==
+                                        VersionNetwork.serverProxy))) {
+                          _cancelVersionQueries();
                         }
+                        setState(() => _draft = value);
                       },
-                      onRefreshClaudeCodeVersions: () {
-                        final profileId = _draft?.id;
-                        if (profileId != null && profileId.isNotEmpty) {
-                          ref
-                              .read(appControllerProvider.notifier)
-                              .refreshClaudeCodeVersions(profileId);
-                        }
-                      },
-                      onChanged: (value) => setState(() => _draft = value),
                       onToggleAdvanced: () =>
                           setState(() => _advanced = !_advanced),
                       onTogglePassword: () =>
@@ -207,6 +197,45 @@ class _ServerScreenState extends ConsumerState<ServerScreen> {
   bool _existingDraft(AppUiState state) =>
       _draft != null &&
       state.profiles.any((profile) => profile.id == _draft!.id);
+
+  bool _canQueryServer(AppUiState state) {
+    final draft = _draft;
+    return draft != null &&
+        !isLocalWindowsProfile(draft) &&
+        state.connectionStates[draft.id]?.phase == ConnectionPhase.connected &&
+        state.profiles.any(
+          (p) => p.id == draft.id && p.hasSameConnectionIdentity(draft),
+        );
+  }
+
+  VersionCatalogState _catalog(AgentKind agent) => ref
+      .read(appControllerProvider.notifier)
+      .versionCatalogFor(_draft!.id, agent);
+
+  void _cancelVersionQueries() {
+    final draft = _draft;
+    if (draft == null) return;
+    final controller = ref.read(appControllerProvider.notifier);
+    for (final agent in AgentKind.values) {
+      controller.cancelVersionRefresh(draft.id, agent);
+    }
+  }
+
+  void _refreshVersions(AgentKind agent) {
+    final draft = _draft;
+    if (draft == null) return;
+    final route = _canQueryServer(ref.read(appControllerProvider))
+        ? _versionNetwork
+        : VersionNetwork.device;
+    ref
+        .read(appControllerProvider.notifier)
+        .refreshAgentVersions(
+          draft.id,
+          agent,
+          network: route,
+          proxyUrl: route == VersionNetwork.serverProxy ? draft.proxyUrl : null,
+        );
+  }
 
   void _newProfile() {
     final profile = ref.read(appControllerProvider.notifier).newProfile();
@@ -286,6 +315,7 @@ class _ServerScreenState extends ConsumerState<ServerScreen> {
 
   void _editProfile(ServerProfile profile) {
     setState(() {
+      _versionNetwork = VersionNetwork.server;
       _draft = profile;
       _initialDraft = profile;
       _editorVisible = true;
@@ -309,6 +339,7 @@ class _ServerScreenState extends ConsumerState<ServerScreen> {
 
   void _closeEditor() {
     FocusManager.instance.primaryFocus?.unfocus();
+    _cancelVersionQueries();
     setState(() {
       _editorVisible = false;
       _draft = null;
@@ -1564,18 +1595,12 @@ class _ServerEditor extends StatelessWidget {
     required this.advanced,
     required this.passwordVisible,
     required this.isExisting,
-    required this.codexVersions,
-    required this.codexVersionsLoading,
-    required this.codexVersionsError,
-    required this.onRefreshCodexVersions,
-    required this.openCodeVersions,
-    required this.openCodeVersionsLoading,
-    required this.openCodeVersionsError,
-    required this.claudeCodeVersions,
-    required this.claudeCodeVersionsLoading,
-    required this.claudeCodeVersionsError,
-    required this.onRefreshOpenCodeVersions,
-    required this.onRefreshClaudeCodeVersions,
+    required this.versionNetwork,
+    required this.onNetworkChanged,
+    required this.codex,
+    required this.openCode,
+    required this.claude,
+    required this.onRefresh,
     required this.onChanged,
     required this.onToggleAdvanced,
     required this.onTogglePassword,
@@ -1589,18 +1614,12 @@ class _ServerEditor extends StatelessWidget {
   final bool advanced;
   final bool passwordVisible;
   final bool isExisting;
-  final List<String> codexVersions;
-  final bool codexVersionsLoading;
-  final String? codexVersionsError;
-  final VoidCallback onRefreshCodexVersions;
-  final List<String> openCodeVersions;
-  final bool openCodeVersionsLoading;
-  final String? openCodeVersionsError;
-  final List<String> claudeCodeVersions;
-  final bool claudeCodeVersionsLoading;
-  final String? claudeCodeVersionsError;
-  final VoidCallback onRefreshOpenCodeVersions;
-  final VoidCallback onRefreshClaudeCodeVersions;
+  final VersionNetwork? versionNetwork;
+  final ValueChanged<VersionNetwork> onNetworkChanged;
+  final VersionCatalogState codex;
+  final VersionCatalogState openCode;
+  final VersionCatalogState claude;
+  final ValueChanged<AgentKind> onRefresh;
   final ValueChanged<ServerProfile> onChanged;
   final VoidCallback onToggleAdvanced;
   final VoidCallback onTogglePassword;
@@ -1829,6 +1848,18 @@ class _ServerEditor extends StatelessWidget {
                                     ),
                                   ),
                                   const SizedBox(height: 12),
+                                  if (versionNetwork != null) ...[
+                                    VersionNetworkField(
+                                      network: versionNetwork!,
+                                      onChanged: onNetworkChanged,
+                                      helperText:
+                                          versionNetwork ==
+                                              VersionNetwork.serverProxy
+                                          ? '查询使用上方的远程下载代理。点版本旁的刷新按钮获取列表。'
+                                          : '仅用于查询版本。点版本旁的刷新按钮获取列表。',
+                                    ),
+                                    const SizedBox(height: 12),
+                                  ],
                                   DropdownButtonFormField<String>(
                                     key: const ValueKey('server-codex-version'),
                                     initialValue: profile.codexVersion,
@@ -1836,15 +1867,15 @@ class _ServerEditor extends StatelessWidget {
                                     decoration: InputDecoration(
                                       labelText: 'Codex 版本',
                                       helperText:
-                                          codexVersionsError ??
-                                          '连接时会自动获取官方稳定版本；可升级或降级，切换后仅重装该服务器的 Codex。',
+                                          codex.error ??
+                                          '点刷新获取稳定版本，切换后仅重装该服务器的 Codex。',
                                       helperMaxLines: 3,
                                       suffixIcon: IconButton(
                                         tooltip: '刷新 Codex 版本列表',
-                                        onPressed: codexVersionsLoading
+                                        onPressed: codex.loading
                                             ? null
-                                            : onRefreshCodexVersions,
-                                        icon: codexVersionsLoading
+                                            : () => onRefresh(AgentKind.codex),
+                                        icon: codex.loading
                                             ? const SizedBox.square(
                                                 dimension: 18,
                                                 child:
@@ -1856,7 +1887,10 @@ class _ServerEditor extends StatelessWidget {
                                       ),
                                     ),
                                     items:
-                                        {profile.codexVersion, ...codexVersions}
+                                        {
+                                              profile.codexVersion,
+                                              ...codex.versions,
+                                            }
                                             .where(
                                               (version) => version.isNotEmpty,
                                             )
@@ -1888,15 +1922,16 @@ class _ServerEditor extends StatelessWidget {
                                     decoration: InputDecoration(
                                       labelText: 'OpenCode 版本',
                                       helperText:
-                                          openCodeVersionsError ??
-                                          '连接时会自动获取 npm 稳定版本；切换后仅重装该服务器的 OpenCode。',
+                                          openCode.error ??
+                                          '点刷新获取稳定版本，切换后仅重装该服务器的 OpenCode。',
                                       helperMaxLines: 3,
                                       suffixIcon: IconButton(
                                         tooltip: '刷新 OpenCode 版本列表',
-                                        onPressed: openCodeVersionsLoading
+                                        onPressed: openCode.loading
                                             ? null
-                                            : onRefreshOpenCodeVersions,
-                                        icon: openCodeVersionsLoading
+                                            : () =>
+                                                  onRefresh(AgentKind.openCode),
+                                        icon: openCode.loading
                                             ? const SizedBox.square(
                                                 dimension: 18,
                                                 child:
@@ -1910,7 +1945,7 @@ class _ServerEditor extends StatelessWidget {
                                     items:
                                         {
                                               profile.openCodeVersion,
-                                              ...openCodeVersions,
+                                              ...openCode.versions,
                                             }
                                             .where(
                                               (version) => version.isNotEmpty,
@@ -1945,15 +1980,17 @@ class _ServerEditor extends StatelessWidget {
                                     decoration: InputDecoration(
                                       labelText: 'Claude Code 版本',
                                       helperText:
-                                          claudeCodeVersionsError ??
+                                          claude.error ??
                                           '选择当前 SSH 用户要安装或切换的 Claude Code 版本，保留已有登录和配置。',
                                       helperMaxLines: 3,
                                       suffixIcon: IconButton(
                                         tooltip: '刷新 Claude Code 版本列表',
-                                        onPressed: claudeCodeVersionsLoading
+                                        onPressed: claude.loading
                                             ? null
-                                            : onRefreshClaudeCodeVersions,
-                                        icon: claudeCodeVersionsLoading
+                                            : () => onRefresh(
+                                                AgentKind.claudeCode,
+                                              ),
+                                        icon: claude.loading
                                             ? const SizedBox.square(
                                                 dimension: 18,
                                                 child:
@@ -1967,7 +2004,7 @@ class _ServerEditor extends StatelessWidget {
                                     items:
                                         {
                                               profile.claudeCodeVersion,
-                                              ...claudeCodeVersions,
+                                              ...claude.versions,
                                             }
                                             .where(
                                               (version) => version.isNotEmpty,

@@ -229,6 +229,48 @@ function hasExistingTelemetry(env, cwd) {
   return false;
 }
 
+// Keep Codex's own model definitions for both model/list and turn/start.
+// A provider catalogue may replace even a built-in model's reasoning levels.
+// Never run the caller's arbitrary command a second time to discover models.
+function bundledModelCatalog(command) {
+  const match = /^(?:'([^']+)'|"([^"]+)"|([^\s'"]+))\s+app-server(?:\s+--listen(?:=|\s+)stdio:\/\/|\s+--stdio)?$/.exec(command.trim());
+  if (!match) return null;
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const { execFileSync } = require("node:child_process");
+  let bin = match[1] || match[2] || match[3];
+  if (!match[1] && !match[2] && bin.startsWith("~/")) bin = path.join(os.homedir(), bin.slice(2));
+  if ((!path.isAbsolute(bin) && bin.includes("/")) || !["codex", "codex-remote"].includes(path.basename(bin))) return null;
+  let directory;
+  const close = () => {
+    if (!directory) return;
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch (_) {}
+    directory = null;
+  };
+  try {
+    const raw = execFileSync(bin, ["debug", "models", "--bundled"], {
+      timeout: 3000, killSignal: "SIGKILL", maxBuffer: 8 * 1024 * 1024,
+      stdio: ["ignore", "pipe", "ignore"],
+    });
+    const { models } = JSON.parse(raw.toString("utf8"));
+    if (!Array.isArray(models) || !models.length || models.length > 512 ||
+        !models.every(m => typeof m?.slug === "string" && m.slug.length > 0 && m.slug.length <= 200 &&
+          m.slug.trim() === m.slug &&
+          Array.isArray(m.supported_reasoning_levels))) return null;
+    // The native CLI consumes a file path. Only the IDs go over SSH, never
+    // the bundled templates, nor any configuration from the user's profile.
+    directory = fs.mkdtempSync(path.join(os.tmpdir(), "codex-remote-models-"));
+    const file = path.resolve(directory, "models.json");
+    fs.writeFileSync(file, raw, { mode: 0o600, flag: "wx" });
+    const arg = "model_catalog_json=" + JSON.stringify(file);
+    return { ids: models.map(m => m.slug), argument: "-c '" + arg.replaceAll("'", "'\"'\"'") + "' ", close };
+  } catch (_) {
+    close();
+    return null;
+  }
+}
+
 async function runRelay(command) {
   const http = require("node:http");
   const { randomBytes } = require("node:crypto");
@@ -247,12 +289,18 @@ async function runRelay(command) {
     }
   }
   const token = randomBytes(24).toString("hex");
+  const catalog = bundledModelCatalog(command);
+  if (catalog) process.once("exit", catalog.close);
   let child;
   let historyBridge;
   let historyClosed = false;
   const closeHistory = () => {
     if (historyClosed) return;
     historyClosed = true;
+    if (catalog) {
+      process.off("exit", catalog.close);
+      catalog.close();
+    }
     try { historyBridge?.close(); } catch (_) {}
     try {
       if (historyProxy) Promise.resolve(historyProxy.close()).catch(() => {});
@@ -296,8 +344,8 @@ async function runRelay(command) {
   } catch (_) { server.close(); /* Metrics unavailable: launch normal Codex. */ }
   // Keep overrides in the SAME (root) argument scope. Adding -c after the
   // app-server subcommand makes some Codex versions discard earlier -c values.
-  const launch = command.replace(/(^|\s)(["']?)app-server\2(?=\s|$)/,
-    (_, space, quote) => `${space}${telemetryArguments}${quote}app-server${quote}`);
+  const launch = command.replace(/(^|\s)(["']?)app-server\2(?=\s|$)(?!.*\sapp-server(?:\s|$))/,
+    (_, space, quote) => `${space}${telemetryArguments}${catalog?.argument || ""}${quote}app-server${quote}`);
   const env = { ...upstreamEnv };
   if (telemetryArguments) {
     env.OTEL_BLRP_SCHEDULE_DELAY = "1000";
@@ -328,6 +376,7 @@ async function runRelay(command) {
       },
       output: nativeOutputHandler,
       proxy: historyProxy,
+      bundledModelIds: catalog?.ids,
     });
   }
   child.stdout.on("data", chunk => {
@@ -368,5 +417,5 @@ async function runRelay(command) {
   });
 }
 
-module.exports = { RequestMetricsCollector, lineObserver, runRelay };
+module.exports = { RequestMetricsCollector, lineObserver, runRelay, bundledModelCatalog };
 if (require.main === module) runRelay(process.argv[2]).catch(() => { process.exitCode = 1; });

@@ -10,6 +10,7 @@ import 'package:codex_remote/src/agent/codex_version_catalog.dart';
 import 'package:codex_remote/src/agent/npm_version_catalog.dart';
 import 'package:codex_remote/src/agent/remote_agent_client.dart';
 import 'package:codex_remote/src/agent/remote_bootstrap.dart';
+import 'package:codex_remote/src/agent/remote_version_catalog.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/persistence/profile_store.dart';
@@ -1650,11 +1651,31 @@ class _RuntimeAgent extends _FailingTurnAgent
   }
 }
 
-class _ControlledCodexCatalog extends CodexVersionCatalog {
-  final response = Completer<List<String>>();
+class _VersionHost extends _ReconnectableHost
+    implements RemoteServerScriptClient {
+  final requests = <({String script, Completer<String> response})>[];
 
   @override
-  Future<List<String>> fetch() => response.future;
+  Future<String> runShellScript(
+    String script, {
+    Duration timeout = const Duration(seconds: 15),
+    int maxOutputBytes = 1024 * 1024,
+  }) {
+    final response = Completer<String>();
+    requests.add((script: script, response: response));
+    return response.future;
+  }
+}
+
+class _ControlledCodexCatalog extends CodexVersionCatalog {
+  final response = Completer<List<String>>();
+  int calls = 0;
+
+  @override
+  Future<List<String>> fetch() {
+    calls++;
+    return response.future;
+  }
 }
 
 class _ControlledOpenCodeCatalog extends OpenCodeVersionCatalog {
@@ -5915,6 +5936,147 @@ void main() {
     expect(controller.state.agentSettingsVisible, isFalse);
     expect(controller.state.agentSettings, isNull);
     expect(controller.state.agentSettingsError, isNull);
+  });
+
+  group('version query network', () {
+    const agent = AgentKind.codex;
+    const savedProxy = 'https://proxy.example:8080';
+    final profile = _firstProfile.copyWith(proxyUrl: savedProxy);
+    late _MemoryProfileStore store;
+    late ServerConnectionManager connections;
+    late _VersionHost host;
+    late _ControlledCodexCatalog device;
+    late AppController controller;
+
+    setUp(() async {
+      store = _MemoryProfileStore(
+        StoredProfiles(profiles: [profile, _secondProfile]),
+      );
+      host = _VersionHost();
+      connections = ServerConnectionManager(
+        profiledClientFactory: (p) =>
+            p.id == profile.id ? host : _VersionHost(),
+      );
+      device = _ControlledCodexCatalog();
+      controller = AppController(
+        store,
+        connections,
+        null,
+        null,
+        null,
+        null,
+        null,
+        device,
+      );
+      await _waitUntilInitialized(controller);
+      await connections.connect(profile);
+    });
+
+    tearDown(() async {
+      controller.dispose();
+      await connections.close();
+    });
+
+    test(
+      'defaults to SSH direct and only uses a proxy when selected',
+      () async {
+        final direct = controller.refreshCodexVersions(profile.id);
+        expect(host.requests.single.script, isNot(contains(savedProxy)));
+        host.requests.single.response.complete('AGENT_VERSIONS=["0.175.0"]');
+        await direct;
+        expect(controller.state.codexVersions.first, '0.175.0');
+
+        final proxy = controller.refreshAgentVersions(
+          profile.id,
+          agent,
+          network: VersionNetwork.serverProxy,
+        );
+        expect(host.requests.last.script, contains(savedProxy));
+        host.requests.last.response.complete('AGENT_VERSIONS=PROXY');
+        await proxy;
+        expect(controller.state.codexVersionsError, contains('代理'));
+        expect(controller.state.codexVersions.first, '0.175.0');
+        expect(device.calls, 0);
+
+        const temporary = 'http://temp.example:8080';
+        final retry = controller.refreshAgentVersions(
+          profile.id,
+          agent,
+          network: VersionNetwork.serverProxy,
+          proxyUrl: temporary,
+        );
+        expect(host.requests.last.script, contains(temporary));
+        expect(host.requests.last.script, isNot(contains(savedProxy)));
+        host.requests.last.response.complete('AGENT_VERSIONS=["0.176.0"]');
+        await retry;
+        expect(controller.state.codexVersions.first, '0.176.0');
+        expect(controller.state.codexVersionsError, isNull);
+        expect(store.writes, isEmpty);
+        expect(controller.state.profiles.first, profile);
+        expect(host.connectCount, 1);
+      },
+    );
+
+    test(
+      'switching to phone wins over a late SSH response and localizes timeouts',
+      () async {
+        final old = controller.refreshCodexVersions(profile.id);
+        final direct = controller.refreshAgentVersions(
+          profile.id,
+          agent,
+          network: VersionNetwork.device,
+        );
+        expect(device.calls, 1);
+        device.response.completeError(
+          TimeoutException('Future not completed', const Duration(seconds: 15)),
+        );
+        await direct;
+        host.requests.single.response.complete('AGENT_VERSIONS=["0.200.0"]');
+        await old;
+        expect(controller.state.codexVersions, isEmpty);
+        expect(controller.state.codexVersionsLoading, isFalse);
+        expect(controller.state.codexVersionsError, contains('超时'));
+        expect(controller.state.codexVersionsError, isNot(contains('Future')));
+      },
+    );
+
+    test(
+      'a dismissed dialog, another profile and an old SSH lease cannot publish stale results',
+      () async {
+        final closed = controller.refreshCodexVersions(profile.id);
+        controller.cancelVersionRefresh(profile.id, agent);
+        host.requests.single.response.complete('AGENT_VERSIONS=["0.300.0"]');
+        await closed;
+        expect(controller.state.codexVersions, isEmpty);
+        expect(controller.state.codexVersionsLoading, isFalse);
+
+        final stale = controller.refreshCodexVersions(profile.id);
+        await connections.disconnect(profile.id);
+        await connections.connect(profile);
+        host.requests.last.response.complete('AGENT_VERSIONS=["0.200.0"]');
+        await stale;
+        expect(controller.state.codexVersions, isEmpty);
+        expect(controller.state.codexVersionsError, contains('连接已变化'));
+        expect(
+          controller.versionCatalogFor(_secondProfile.id, agent).error,
+          isNull,
+        );
+
+        final pending = controller.refreshCodexVersions(profile.id);
+        await controller.refreshAgentVersions(
+          _secondProfile.id,
+          agent,
+          network: VersionNetwork.serverProxy,
+          proxyUrl: savedProxy,
+        );
+        host.requests.last.response.complete('AGENT_VERSIONS=["0.199.0"]');
+        await pending;
+        expect(controller.state.codexVersions, isEmpty);
+        expect(controller.state.codexVersionsError, contains('SSH'));
+        expect(controller.versionCatalogFor(profile.id, agent).error, isNull);
+        expect(device.calls, 0);
+      },
+    );
   });
 
   test(

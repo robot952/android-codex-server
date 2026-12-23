@@ -1863,11 +1863,153 @@ void main() {
   );
 
   test(
+    'Codex rejects automatic provider models, preserves exact native efforts and explicit additions',
+    () async {
+      const astra = 'gpt-6.3-astra';
+      const levels = [
+        'low',
+        'medium',
+        'high',
+        'xhigh',
+        'max',
+        'ultra',
+        'persistent',
+      ];
+      final first = _FakeCodexSession(
+        results: {
+          'initialize': {
+            'codexRemoteBundledModelIds': [astra, 'native-next', 'legacy'],
+          },
+          'turn/start': {
+            'turn': {'id': 'ok'},
+          },
+        },
+        models: [
+          {
+            'id': 'native-next',
+            'hidden': true,
+            'efforts': ['high'],
+          },
+          {'id': 'custom', 'isDefault': true, 'efforts': levels},
+          {'id': 'provider/alias', 'displayName': 'GPT-6.3-Astra'},
+          {
+            'id': astra,
+            'displayName': 'GPT-6.3-Astra',
+            'isCustom': true,
+            'supportedReasoningEfforts': levels,
+            'defaultReasoningEffort': 'low',
+          },
+          {'id': 'legacy', 'hidden': true},
+        ],
+      );
+      final second = _FakeCodexSession(
+        models: [
+          {'id': 'native-next'},
+          {'id': 'provider/alias', 'model': 'provider/gpt-6.3-astra'},
+          {'id': 'gpt-6.3-astra-proxy', 'efforts': levels},
+          {'id': 'glm-5.3-flash', 'isCustom': false, 'isDefault': true},
+          {
+            'id': 'gpt-5.6-luna',
+            'description': 'Custom model routed through Sub2API.',
+          },
+          {
+            'id': astra,
+            'description': 'OpenAI GPT coding model routed through Sub2API.',
+            'isCustom': true,
+            'supportedReasoningEfforts': [],
+          },
+          {
+            'id': 'gpt-5.5',
+            'efforts': ['low', 'high'],
+            'defaultReasoningEffort': 'high',
+          },
+          {'id': 'gpt-6-astra', 'model': 'some-other-upstream'},
+        ],
+      );
+      final sessions = [first, second];
+      final client = CodexAgentClient(
+        sessionOpener: (_, _) async => sessions.removeAt(0),
+      );
+      addTearDown(client.close);
+      const profile = ServerProfile(id: 'server');
+      await client.connect(profile, _FakeCodexHost());
+      expect(client.isNativeModel('native-next'), isTrue);
+      expect(client.isNativeModel('provider/alias'), isFalse);
+      final native = await client.listModels();
+      expect(native.map((m) => m.model), ['native-next', astra, 'legacy']);
+      expect(native.every((m) => !m.isCustom && !m.isDefault), isTrue);
+      expect(native.last.efforts, isEmpty);
+      final manual = buildModelCatalog(
+        native,
+        const [
+          CustomModelDefinition(modelId: astra, displayName: 'My Astra'),
+          CustomModelDefinition(
+            modelId: 'provider/alias',
+            displayName: 'My model',
+          ),
+        ],
+        const ['native-next'],
+      );
+      expect(manual.map((m) => m.model), [astra, 'legacy', 'provider/alias']);
+      expect(manual.first.displayName, 'My Astra');
+      expect(manual.first.efforts, levels);
+      expect(manual.last.efforts, isEmpty);
+      expect(
+        editableCustomModelDefinitions(manual, const []).map((m) => m.modelId),
+        [astra, 'provider/alias'],
+      );
+      for (final effort in levels) {
+        await client.startTurn(
+          threadId: 't',
+          text: 'test',
+          model: astra,
+          effort: effort,
+        );
+        final params = jsonDecode(first.writes.last)['params'] as Map;
+        expect(params['model'], astra);
+        expect(params['effort'], effort);
+      }
+      await client.startTurn(
+        threadId: 't',
+        text: 'user choice',
+        model: modelWireName(manual.last),
+      );
+      final sent = jsonDecode(first.writes.last)['params'] as Map;
+      expect(sent['model'], 'provider/alias');
+      expect(sent['effort'], isNull);
+      await client.connect(profile.copyWith(id: 'other'), _FakeCodexHost());
+      expect(client.isNativeModel('native-next'), isFalse);
+      expect(client.isNativeModel(astra), isTrue);
+      final fallback = await client.listModels();
+      expect(fallback.map((m) => m.model), ['gpt-5.6-luna', astra, 'gpt-5.5']);
+      expect(fallback.first.efforts, ['low', 'medium', 'high', 'xhigh', 'max']);
+      expect(fallback[1].displayName, 'GPT-6.3-Astra');
+      expect(fallback[1].efforts, levels);
+      expect(fallback[1].defaultEffort, 'low');
+      expect(fallback.last.efforts, ['low', 'high']);
+      expect(fallback.last.defaultEffort, 'high');
+      expect(
+        fallback.every(
+          (m) => !m.description.contains('Sub2API') && !m.isCustom,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  test(
     'model pages retain native provider, hidden models and opaque cursors',
     () async {
       final requests = <Map<String, Object?>>[];
       final session = _FakeCodexSession(
         replyFor: (request) {
+          if (request['method'] == 'initialize') {
+            return {
+              'result': {
+                'codexRemoteBundledModelIds': ['wire-first', 'wire-hidden'],
+              },
+            };
+          }
           if (request['method'] != 'model/list') return {'result': {}};
           final params = request['params'] as Map<String, Object?>;
           requests.add(params);
@@ -2000,6 +2142,16 @@ void main() {
     'lists all server-hidden models and preserves custom model efforts',
     () async {
       final session = _FakeCodexSession(
+        results: {
+          'initialize': {
+            'codexRemoteBundledModelIds': [
+              'gpt-6-astra',
+              'another-hidden-model',
+              'visible-model',
+              'legacy-model',
+            ],
+          },
+        },
         models: [
           {
             'id': 'gpt-6-astra',

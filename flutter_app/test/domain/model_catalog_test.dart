@@ -24,10 +24,26 @@ void main() {
     expect(resolve('catalog-id'), 'persistent');
     expect(resolve('legacy'), 'high');
     expect(resolve('no-metadata'), isNull);
-    expect(resolve('custom/missing'), isNull);
+    expect(resolve('custom/missing'), 'medium');
     expect(resolve('removed'), 'medium');
     expect(codexEffortForModel(const [], 'wire', 'persistent'), isNull);
     expect(codexEffortForModel(const [], 'wire', 'ultra'), 'ultra');
+  });
+
+  test('Codex only restores a provider ID present in the merged list', () {
+    const native = [AgentModel(id: 'builtin', defaultEffort: 'low')];
+    const saved = CustomModelDefinition(modelId: 'provider/missing');
+    for (final manual in [false, true]) {
+      final catalog = buildModelCatalog(native, [if (manual) saved], []);
+      final selection = resolveModelSelection(
+        catalog,
+        saved.modelId,
+        'persistent',
+        agent: AgentKind.codex,
+      );
+      expect(selection.model, manual ? saved.modelId : 'builtin');
+      expect(selection.effort, manual ? isNull : 'low');
+    }
   });
 
   test(

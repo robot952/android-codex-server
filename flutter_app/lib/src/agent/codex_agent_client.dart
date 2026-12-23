@@ -13,6 +13,7 @@ import '../ssh/ssh_server_client.dart';
 import 'codex_global_settings.dart';
 import 'codex_host_capabilities.dart';
 import 'codex_metrics_asset.dart';
+import 'codex_model_catalog.dart';
 import 'codex_protocol.dart';
 import 'provider_transport_notice.dart';
 import 'remote_agent_client.dart';
@@ -400,6 +401,7 @@ class CodexAgentClient
         RemoteAgentThreadMutationClient,
         RemoteAgentTitleClient,
         RemoteAgentGlobalSettingsClient,
+        RemoteAgentNativeModelClient,
         RemoteAgentApiModelClient,
         RemoteAgentRuntimeClient,
         RemoteAgentGenerationClient,
@@ -476,6 +478,7 @@ class CodexAgentClient
   String? _durableStopCommand;
   bool _connectedHostIsLocal = false;
   String? _modelProvider;
+  Set<String> _bundledModelIds = const {};
   final Map<String, int> _subAgentCreatedAtByThread = <String, int>{};
   final Map<String, ApprovalMode> _reusableThreads = {};
   bool? _itemHistorySupported;
@@ -852,6 +855,11 @@ class CodexAgentClient
           timeout: requestTimeout,
         );
         final initialized = initialize.resultOrThrow();
+        if (kind == AgentKind.codex && initialized is Map) {
+          _bundledModelIds = codexBundledModelIds(
+            initialized['codexRemoteBundledModelIds'],
+          );
+        }
         _nativeForkAtTurn =
             kind == AgentKind.codex &&
             initialized is Map &&
@@ -906,6 +914,10 @@ class CodexAgentClient
   }
 
   @override
+  bool isNativeModel(String modelId) =>
+      kind != AgentKind.codex || isNativeCodexModel(modelId, _bundledModelIds);
+
+  @override
   Future<List<AgentModel>> listModels() async {
     final scope = _requireScope();
     final models = <String, AgentModel>{};
@@ -938,6 +950,17 @@ class CodexAgentClient
       }
       final next = result is Map ? result['nextCursor'] : null;
       if (next == null || next == '') {
+        if (kind == AgentKind.codex) {
+          final native = nativeCodexModels(models.values, _bundledModelIds);
+          _emitDiagnostic(
+            'model_catalog source=${_bundledModelIds.isEmpty ? 'reference' : 'bundled'} '
+            'received=${models.length} native=${native.length} '
+            'withEffort=${native.where((m) => m.efforts.isNotEmpty).length} '
+            'persistent=${native.where((m) => m.efforts.contains('persistent')).length}',
+            isTransport: true,
+          );
+          return native;
+        }
         return models.values.toList(growable: false);
       }
       if (next is! String || !cursors.add(next)) {
@@ -1846,6 +1869,7 @@ class CodexAgentClient
     _settingsHost = null;
     _connectedProfile = null;
     _modelProvider = null;
+    _bundledModelIds = const {};
     _subAgentCreatedAtByThread.clear();
     _itemHistorySupported = null;
     _indexedThreadListSupported = false;
@@ -2982,13 +3006,13 @@ String buildCodexAppServerCommand(
   if (metricsSource != null && supportsCodexMetricsRelay(remoteCommand)) {
     final script = '$metricsSource\nrunRelay(process.argv[1]);';
     launcher =
-        '{ metrics_node="\$(command -v node 2>/dev/null || true)"; '
-        'if [ -z "\$metrics_node" ]; then '
-        'for candidate in "\$HOME"/.local/share/codex-remote/runtime/*/bin/node; do '
-        '[ ! -x "\$candidate" ] || metrics_node="\$candidate"; done; fi; '
-        'if [ -n "\$metrics_node" ] && "\$metrics_node" -e '
+        '{ metrics_node=""; '
+        'for candidate in "\$(command -v node 2>/dev/null || true)" '
+        '"\$HOME"/.local/share/codex-remote/runtime/*/bin/node; do '
+        'if [ -x "\$candidate" ] && "\$candidate" -e '
         '${_shellQuote('process.exit(Number(process.versions.node.split(".")[0]) >= 18 ? 0 : 1)')} '
-        '>/dev/null 2>&1; then '
+        '>/dev/null 2>&1; then metrics_node="\$candidate"; break; fi; done; '
+        'if [ -n "\$metrics_node" ]; then '
         'exec "\$metrics_node" -e ${_shellQuote(script)} -- ${_shellQuote(remoteCommand)}; '
         'else exec $remoteCommand; fi; }';
   }

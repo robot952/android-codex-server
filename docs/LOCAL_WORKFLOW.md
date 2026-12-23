@@ -588,6 +588,12 @@ app-server schema；不要升级正在使用的系统 Codex 或操作用户会�
 Flutter 模型分页回归覆盖隐藏模型、供应商、游标异常、分页上限、断线和失败不发布部分结果；
 事件 reducer 回归同时覆盖前台及后台旧回合通知隔离。默认版本变更保留已有 Profile 的明确版本选择。
 
+修改 Codex 模型目录时，运行 `node scripts/test-codex-history-relay.cjs` 验证目录权限、握手及清理，
+再用隔离的 CLI 与回环供应商对照 `debug models --bundled`、`model/list` 和实际请求的模型 ID。
+修改版本网络或模型选择界面时，可在已启动的项目模拟器上运行
+`./scripts/flutter-tool.sh test integration_test/version_network_test.dart -d emulator-5554`。
+该测试使用内存配置和模拟列表，验证真实键盘、临时代理、Ultra 及手动添加模型，无需连接用户服务器。
+
 历史恢复专项：`test/app/resumed_timeline_reconciliation_test.dart`、
 `test/app/older_timeline_merge_test.dart` 和 `test/app/resume_lifecycle_test.dart` 覆盖有界页重叠、
 回退、重复分页顺序、自动补读一页、失败重试及快速重进的迟到结果；
@@ -697,6 +703,8 @@ fixture 随 `scripts/test-workflow.sh` 检查中断、超时、坏段、错误�
 | 场景 | 预期 |
 | --- | --- |
 | 空配置冷启动 | 进入服务器列表，无异常白框或崩溃 |
+| CLI 版本查询 | 已连接服务器默认直连。可切换服务器代理或手机直连，临时代理不写回，键盘不遮挡查询按钮。切换服务器或网络后旧结果不能覆盖新请求。 |
+| Codex 内置与手动模型 | 默认列表不混入上游额外模型。同 ID 的手动覆盖保留内置档位。手动新增的其他 ID 仅在保存后出现，删除后消失。 |
 | 思考强度和持续模式 | 在会话与设置页拖动白色滑块，确认连续跟手、松手吸附、从条外或普通标签上起拖不换档。Ultra 文字居中。支持持续的 Codex 模型右侧单独显示 ∞，点按后合成深紫条，气泡在条内往返，∞ 保持固定，再点退出。 |
 | 持续回合计时 | 耗时和 Token 之间的 ∞ 有一段淡紫高光沿双环移动，图标位置固定。切换下一条的档位不改变当前标记，回合结束标记消失，系统停用动画时显示静态 ∞。 |
 | MCP 调用 | 单条、分组标题与展开子项均显示四个空心圈，仅左下和右上相连。展开仍可查看文本或截图。 |

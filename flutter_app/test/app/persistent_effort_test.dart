@@ -6,12 +6,30 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../support/message_queue_harness.dart';
 
-class _EffortAgent extends QueueAgent {
+class _EffortAgent extends QueueAgent
+    implements RemoteAgentNativeModelClient, RemoteAgentThreadCreateClient {
   _EffortAgent() : super(AgentKind.codex);
 
   final efforts = <String?>[];
+  final modelsSent = <String?>[];
+  final createdWith = <String?>[];
   Completer<void>? modelsReady;
   int? serverStartedAt;
+
+  @override
+  bool isNativeModel(String modelId) =>
+      const {'capable', 'legacy'}.contains(modelId);
+
+  @override
+  Future<AgentSession> startThread({
+    String? cwd,
+    String? model,
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+    SandboxChoice? sandbox,
+  }) async {
+    createdWith.add(model);
+    return AgentSession(thread: threads['other-thread']!, timeline: const []);
+  }
 
   @override
   AgentCapabilities get capabilities =>
@@ -53,6 +71,7 @@ class _EffortAgent extends QueueAgent {
     String? cwd,
   }) {
     efforts.add(effort);
+    modelsSent.add(model);
     return super.startTurn(threadId: threadId, text: text);
   }
 }
@@ -118,6 +137,121 @@ void main() {
       expect(h.controller.state.selectedEffort, 'persistent');
       await h.send('default');
       expect(agent.efforts, ['ultra', 'persistent']);
+    },
+  );
+
+  test(
+    'a late Codex catalog drops stale automatic selections but preserves manual ones',
+    () async {
+      for (final manual in [false, true]) {
+        final agent = _EffortAgent()..modelsReady = Completer<void>();
+        const extra = 'proxy/external';
+        final h = QueueHarness(
+          clientFactory: (_) => agent,
+          initialSettings: (stored) {
+            final profile = stored.profiles.single;
+            return stored.copyWith(
+              profiles: [
+                profile.withModelSettings(
+                  AgentKind.codex,
+                  AgentModelSettings(
+                    preferredModel: 'legacy',
+                    customModels: [
+                      if (manual) const CustomModelDefinition(modelId: extra),
+                    ],
+                  ),
+                ),
+              ],
+              threadModelPreferences: {
+                threadPreferenceKey(
+                  profile.id,
+                  AgentKind.codex,
+                  'queue-thread',
+                ): const ThreadModelPreference(
+                  model: extra,
+                  effort: 'low',
+                ),
+              },
+            );
+          },
+        );
+        addTearDown(h.close);
+        await h.open(running: false);
+        expect(h.controller.state.selectedModel, manual ? extra : 'legacy');
+        await h.send('before catalog');
+        expect(agent.modelsSent, [manual ? extra : 'legacy']);
+        agent.complete('turn-1');
+        await queueWait(() => !h.controller.state.running);
+        agent.modelsReady!.complete();
+        await queueWait(() => h.controller.state.models.length >= 2);
+        expect(h.controller.state.selectedModel, manual ? extra : 'legacy');
+        expect(h.controller.state.selectedEffort, manual ? 'low' : 'medium');
+        expect(h.controller.state.models.any((m) => m.isCustom), manual);
+        expect(h.store.value.threadModelPreferences.values.single.model, extra);
+        await h.send('after catalog');
+        expect(agent.modelsSent.last, manual ? extra : 'legacy');
+        expect(agent.efforts.last, manual ? 'low' : 'medium');
+      }
+    },
+  );
+
+  test(
+    'new Codex threads cannot use a stale automatic provider default',
+    () async {
+      for (final manual in [false, true]) {
+        final agent = _EffortAgent();
+        const extra = 'provider/extra';
+        final h = QueueHarness(
+          clientFactory: (_) => agent,
+          initialSettings: (stored) => stored.copyWith(
+            profiles: [
+              stored.profiles.single.withModelSettings(
+                AgentKind.codex,
+                AgentModelSettings(
+                  preferredModel: extra,
+                  customModels: [
+                    if (manual) const CustomModelDefinition(modelId: extra),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        );
+        addTearDown(h.close);
+        await h.open(running: false);
+        await queueWait(() => h.controller.state.models.isNotEmpty);
+        await h.controller.createThread();
+        expect(agent.createdWith, [manual ? extra : 'capable']);
+      }
+    },
+  );
+
+  test(
+    'a deleted manual model pauses its queued message before dispatch',
+    () async {
+      final agent = _EffortAgent();
+      final h = QueueHarness(clientFactory: (_) => agent);
+      addTearDown(h.close);
+      await h.open();
+      await queueWait(() => h.controller.state.models.length == 2);
+      const extra = 'user-added';
+      h.controller.saveCustomModel(
+        null,
+        const CustomModelDefinition(modelId: extra),
+      );
+      h.controller.selectThreadModel(extra);
+      await h.send('keep me');
+      h.controller.deleteCustomModel(extra);
+      agent.complete('turn-0');
+      await queueWait(
+        () =>
+            h.controller.state.queuedMessages.firstOrNull?.error != null ||
+            agent.modelsSent.isNotEmpty,
+      );
+      expect(agent.modelsSent, isEmpty);
+      final retained = h.controller.state.queuedMessages.single;
+      expect(retained.text, 'keep me');
+      expect(retained.error, contains('模型已删除'));
     },
   );
 

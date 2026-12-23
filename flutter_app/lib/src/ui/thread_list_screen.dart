@@ -4,6 +4,7 @@ import 'package:collection/collection.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../agent/remote_version_catalog.dart';
 import '../app/app_controller.dart';
 import '../domain/models.dart';
 import '../domain/thread_ordering.dart';
@@ -12,6 +13,7 @@ import '../ssh/terminal_manager.dart';
 import 'server_metrics_strip.dart';
 import 'theme.dart';
 import 'usage_history_screen.dart';
+import 'version_network_field.dart';
 
 class ThreadListScreen extends ConsumerStatefulWidget {
   const ThreadListScreen({super.key, this.now});
@@ -384,6 +386,7 @@ void _showThreadSettings(
   AppController controller,
 ) {
   final profileId = state.selectedProfileId;
+  final profile = state.profiles.firstWhereOrNull((p) => p.id == profileId);
   final activeKey = profileId == null
       ? null
       : AgentConnectionKey(profileId: profileId, agent: state.activeAgent);
@@ -418,16 +421,16 @@ void _showThreadSettings(
       },
       showAgentVersion: true,
       agentVersionEnabled:
-          profileId != null &&
-          hostConnected(state, profileId) &&
+          profile != null &&
+          hostConnected(state, profile.id) &&
           !activeSetupInProgress,
       onSelectAgentVersion: () {
         Navigator.of(context).pop();
-        if (profileId != null) {
+        if (profile != null) {
           _showAgentVersionDialog(
             context,
             controller,
-            profileId,
+            profile,
             state.activeAgent,
           );
         }
@@ -442,17 +445,17 @@ bool hostConnected(AppUiState state, String profileId) =>
 void _showAgentVersionDialog(
   BuildContext context,
   AppController controller,
-  String profileId,
+  ServerProfile profile,
   AgentKind agent,
 ) {
   showDialog<void>(
     context: context,
     builder: (_) => _AgentVersionDialog(
-      profileId: profileId,
+      profile: profile,
       agent: agent,
       controller: controller,
     ),
-  );
+  ).whenComplete(() => controller.cancelVersionRefresh(profile.id, agent));
 }
 
 void _showServerSwitcher(
@@ -564,12 +567,13 @@ class _ThreadSettingsDialog extends StatelessWidget {
 
 class _AgentVersionDialog extends ConsumerStatefulWidget {
   const _AgentVersionDialog({
-    required this.profileId,
+    required this.profile,
     required this.agent,
     required this.controller,
   });
 
-  final String profileId;
+  final ServerProfile profile;
+  String get profileId => profile.id;
   final AgentKind agent;
   final AppController controller;
 
@@ -582,15 +586,47 @@ class _AgentVersionDialogState extends ConsumerState<_AgentVersionDialog> {
   String? _selectedVersion;
   bool _saving = false;
   String? _error;
+  late VersionNetwork _network;
+  late String _proxy;
 
   @override
   void initState() {
     super.initState();
+    _network = isLocalWindowsProfile(widget.profile)
+        ? VersionNetwork.device
+        : VersionNetwork.server;
+    _proxy = widget.profile.proxyUrl;
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        widget.controller.refreshAgentVersions(widget.profileId, widget.agent);
-      }
+      if (mounted && _isCurrentProfile) _refresh();
     });
+  }
+
+  bool get _isCurrentProfile => ref
+      .read(appControllerProvider)
+      .profiles
+      .any(
+        (p) =>
+            p.id == widget.profileId &&
+            p.hasSameConnectionIdentity(widget.profile),
+      );
+
+  void _refresh() {
+    FocusScope.of(context).unfocus();
+    widget.controller.refreshAgentVersions(
+      widget.profileId,
+      widget.agent,
+      network: _network,
+      proxyUrl: _network == VersionNetwork.serverProxy ? _proxy : null,
+    );
+  }
+
+  void _changeNetwork(VersionNetwork network) {
+    setState(() => _network = network);
+    if (network == VersionNetwork.serverProxy && _proxy.trim().isEmpty) {
+      widget.controller.cancelVersionRefresh(widget.profileId, widget.agent);
+      return;
+    }
+    _refresh();
   }
 
   @override
@@ -599,20 +635,35 @@ class _AgentVersionDialogState extends ConsumerState<_AgentVersionDialog> {
     final profile = state.profiles.firstWhereOrNull(
       (candidate) => candidate.id == widget.profileId,
     );
-    if (profile == null) return const SizedBox.shrink();
+    if (profile == null || !profile.hasSameConnectionIdentity(widget.profile)) {
+      return AlertDialog(
+        content: const Text('服务器配置已变化，请重新打开版本选择。'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('关闭'),
+          ),
+        ],
+      );
+    }
     final current = _profileAgentVersion(profile, widget.agent);
-    final versionsFromCatalog = _versionsForAgent(state, widget.agent);
+    final catalog = widget.controller.versionCatalogFor(
+      widget.profileId,
+      widget.agent,
+    );
     final versions = <String>{
       current,
       ?_selectedVersion,
-      ...versionsFromCatalog,
+      ...catalog.versions,
     }.where((version) => version.trim().isNotEmpty).toList(growable: false);
     final selected = _selectedVersion ?? current;
-    final loading = _catalogLoading(state, widget.agent) || _saving;
-    final versionsError = _catalogError(state, widget.agent);
+    final loading = catalog.loading;
+    final versionsError = catalog.error;
     final label = widget.agent.label;
 
     return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
       title: Row(
         children: [
           const Icon(Icons.system_update_alt),
@@ -620,13 +671,8 @@ class _AgentVersionDialogState extends ConsumerState<_AgentVersionDialog> {
           Expanded(child: Text('$label 版本')),
           IconButton(
             tooltip: '刷新版本列表',
-            onPressed: loading
-                ? null
-                : () => widget.controller.refreshAgentVersions(
-                    widget.profileId,
-                    widget.agent,
-                  ),
-            icon: loading && !_saving
+            onPressed: loading || _saving ? null : _refresh,
+            icon: loading
                 ? const SizedBox.square(
                     dimension: 20,
                     child: CircularProgressIndicator(strokeWidth: 2),
@@ -650,35 +696,79 @@ class _AgentVersionDialogState extends ConsumerState<_AgentVersionDialog> {
               _versionDialogDetail(widget.agent),
               style: Theme.of(context).textTheme.bodySmall,
             ),
+            if (widget.agent == AgentKind.codex && current == '0.171.0') ...[
+              const SizedBox(height: 6),
+              Text(
+                '此版本未内置 GPT-6.3。需要六档思考强度和持续模式时，可选择 0.179.0 或 0.180.0。',
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+            ],
             const SizedBox(height: 14),
-            if (versionsError != null)
+            if (!isLocalWindowsProfile(profile)) ...[
+              VersionNetworkField(
+                network: _network,
+                onChanged: _saving ? null : _changeNetwork,
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (_network == VersionNetwork.serverProxy) ...[
+              TextFormField(
+                key: const ValueKey('version-proxy'),
+                initialValue: _proxy,
+                enabled: !_saving,
+                keyboardType: TextInputType.url,
+                textInputAction: TextInputAction.search,
+                obscureText: _proxy.contains('@'),
+                autocorrect: false,
+                enableSuggestions: false,
+                onChanged: (value) {
+                  setState(() => _proxy = value);
+                  if (loading || versionsError != null) {
+                    widget.controller.cancelVersionRefresh(
+                      widget.profileId,
+                      widget.agent,
+                    );
+                  }
+                },
+                onFieldSubmitted: (_) => _refresh(),
+                decoration: InputDecoration(
+                  labelText: '代理地址',
+                  hintText: 'http://地址:端口',
+                  helperText: '使用服务器可访问的 HTTP(S) 代理。临时修改仅用于查询版本。',
+                  helperMaxLines: 4,
+                  suffixIcon: IconButton(
+                    tooltip: '通过代理获取版本',
+                    icon: const Icon(Icons.arrow_forward),
+                    onPressed: loading || _saving ? null : _refresh,
+                  ),
+                ),
+              ),
+              const SizedBox(height: 14),
+            ],
+            if (versionsError != null) ...[
               Text(
                 versionsError,
                 style: TextStyle(color: Theme.of(context).colorScheme.error),
               ),
-            if (loading && !_saving)
-              const Padding(
-                padding: EdgeInsets.symmetric(vertical: 18),
-                child: Center(child: CircularProgressIndicator()),
-              )
-            else
-              DropdownButtonFormField<String>(
-                key: ValueKey('${widget.agent.name}-version-selector'),
-                initialValue: selected,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: '选择版本'),
-                items: versions
-                    .map(
-                      (version) => DropdownMenuItem<String>(
-                        value: version,
-                        child: Text('$label $version'),
-                      ),
-                    )
-                    .toList(growable: false),
-                onChanged: _saving
-                    ? null
-                    : (value) => setState(() => _selectedVersion = value),
-              ),
+              const SizedBox(height: 14),
+            ],
+            DropdownButtonFormField<String>(
+              key: ValueKey('${widget.agent.name}-version-selector'),
+              initialValue: selected,
+              isExpanded: true,
+              decoration: const InputDecoration(labelText: '选择版本'),
+              items: versions
+                  .map(
+                    (version) => DropdownMenuItem<String>(
+                      value: version,
+                      child: Text('$label $version'),
+                    ),
+                  )
+                  .toList(growable: false),
+              onChanged: _saving
+                  ? null
+                  : (value) => setState(() => _selectedVersion = value),
+            ),
             if (_error != null) ...[
               const SizedBox(height: 8),
               Text(
@@ -737,25 +827,6 @@ String _profileAgentVersion(ServerProfile profile, AgentKind agent) =>
       AgentKind.openCode => profile.openCodeVersion,
       AgentKind.claudeCode => profile.claudeCodeVersion,
     };
-
-List<String> _versionsForAgent(AppUiState state, AgentKind agent) =>
-    switch (agent) {
-      AgentKind.codex => state.codexVersions,
-      AgentKind.openCode => state.openCodeVersions,
-      AgentKind.claudeCode => state.claudeCodeVersions,
-    };
-
-bool _catalogLoading(AppUiState state, AgentKind agent) => switch (agent) {
-  AgentKind.codex => state.codexVersionsLoading,
-  AgentKind.openCode => state.openCodeVersionsLoading,
-  AgentKind.claudeCode => state.claudeCodeVersionsLoading,
-};
-
-String? _catalogError(AppUiState state, AgentKind agent) => switch (agent) {
-  AgentKind.codex => state.codexVersionsError,
-  AgentKind.openCode => state.openCodeVersionsError,
-  AgentKind.claudeCode => state.claudeCodeVersionsError,
-};
 
 String _versionActionDetail(AgentKind agent) => switch (agent) {
   AgentKind.codex => '升级或降级托管 Codex CLI',

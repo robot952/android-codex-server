@@ -20,6 +20,7 @@ import '../agent/codex_event_reducer.dart';
 import '../agent/codex_protocol.dart';
 import '../agent/remote_agent_client.dart';
 import '../agent/remote_bootstrap.dart';
+import '../agent/remote_version_catalog.dart';
 import '../agent/resume_notification_buffer.dart';
 import '../agent/thread_session_cache.dart';
 import '../agent/thread_title.dart';
@@ -49,6 +50,12 @@ import '../ssh/terminal_manager.dart';
 part 'app_controller_message_queue.dart';
 part 'app_controller_history_edit.dart';
 part 'app_controller_thread_title.dart';
+
+typedef VersionCatalogState = ({
+  List<String> versions,
+  bool loading,
+  String? error,
+});
 
 final profileStoreProvider = Provider<ProfileStore>((ref) {
   return SecureProfileStore();
@@ -199,6 +206,8 @@ class AppController extends StateNotifier<AppUiState> {
   final Lock _persistenceLock = Lock();
   final Map<String, Lock> _versionChangeLocks = {};
   final Map<AgentConnectionKey, int> _versionChangeRevisions = {};
+  final Map<AgentKind, ({String profileId, Object? request})> _versionQueries =
+      {};
   final StreamController<TurnCompletion> _turnCompletionController =
       StreamController<TurnCompletion>.broadcast(sync: true);
   final _configNotices = StreamController<String>.broadcast(sync: true);
@@ -1282,26 +1291,106 @@ class AppController extends StateNotifier<AppUiState> {
     await refreshAgentVersions(profileId, AgentKind.claudeCode);
   }
 
-  Future<void> refreshAgentVersions(String profileId, AgentKind agent) async {
-    // Catalogs are shared by Agent kind and also serve unsaved server drafts.
-    if (!mounted) return;
-    _setVersionCatalogState(agent, loading: true, error: null);
-    try {
-      final versions = switch (agent) {
-        AgentKind.codex => await _codexVersionCatalog.fetch(),
-        AgentKind.openCode => await _openCodeVersionCatalog.fetch(),
-        AgentKind.claudeCode => await _claudeCodeVersionCatalog.fetch(),
-      };
-      if (!mounted) return;
-      _setVersionCatalogState(agent, versions: versions, loading: false);
-    } catch (error) {
-      if (!mounted) return;
-      _setVersionCatalogState(
-        agent,
-        loading: false,
-        error: _message(error, '无法读取 ${agent.label} 版本列表'),
-      );
+  VersionCatalogState versionCatalogFor(String profileId, AgentKind agent) {
+    final owner = _versionQueries[agent]?.profileId;
+    if (owner != null && owner != profileId) {
+      return const (versions: <String>[], loading: false, error: null);
     }
+    return switch (agent) {
+      AgentKind.codex => (
+        versions: state.codexVersions,
+        loading: state.codexVersionsLoading,
+        error: state.codexVersionsError,
+      ),
+      AgentKind.openCode => (
+        versions: state.openCodeVersions,
+        loading: state.openCodeVersionsLoading,
+        error: state.openCodeVersionsError,
+      ),
+      AgentKind.claudeCode => (
+        versions: state.claudeCodeVersions,
+        loading: state.claudeCodeVersionsLoading,
+        error: state.claudeCodeVersionsError,
+      ),
+    };
+  }
+
+  // A change of network, pending proxy edit, or dismissed dialog supersedes
+  // any in-flight query. Do not disconnect SSH or affect other Agent lanes.
+  void cancelVersionRefresh(String profileId, AgentKind agent) {
+    if (!mounted || _versionQueries[agent]?.profileId != profileId) return;
+    final catalog = versionCatalogFor(profileId, agent);
+    if (!catalog.loading && catalog.error == null) return;
+    _versionQueries[agent] = (profileId: profileId, request: null);
+    _setVersionCatalogState(agent, loading: false);
+  }
+
+  Future<void> refreshAgentVersions(
+    String profileId,
+    AgentKind agent, {
+    VersionNetwork? network,
+    String? proxyUrl,
+  }) async {
+    if (!mounted) return;
+    final profile = state.profiles.firstWhereOrNull((p) => p.id == profileId);
+    final lease = profile == null ? null : _connections.connectedLease(profile);
+    final route =
+        network ??
+        (lease?.client is RemoteServerScriptClient
+            ? VersionNetwork.server
+            : VersionNetwork.device);
+    final cached = versionCatalogFor(profileId, agent);
+    final request = Object();
+    _versionQueries[agent] = (profileId: profileId, request: request);
+    _setVersionCatalogState(agent, loading: true, versions: cached.versions);
+    List<String>? versions;
+    String? message;
+    try {
+      if (route == VersionNetwork.device) {
+        versions = await switch (agent) {
+          AgentKind.codex => _codexVersionCatalog.fetch(),
+          AgentKind.openCode => _openCodeVersionCatalog.fetch(),
+          AgentKind.claudeCode => _claudeCodeVersionCatalog.fetch(),
+        };
+      } else {
+        final host = lease?.client;
+        if (host is! RemoteServerScriptClient || profile == null) {
+          throw StateError('SSH 未连接，请重连服务器或改用本机查询');
+        }
+        versions = await RemoteVersionCatalog(host as RemoteServerScriptClient)
+            .fetch(
+              agent,
+              proxyUrl: route == VersionNetwork.serverProxy
+                  ? proxyUrl ?? profile.proxyUrl
+                  : null,
+            );
+      }
+    } on TimeoutException {
+      message = '获取版本超时，请检查网络或切换查询方式';
+    } on FormatException {
+      message = '版本列表格式无效，请稍后重试';
+    } on ArgumentError catch (error) {
+      message = error.message.toString();
+    } on StateError catch (error) {
+      message = error.message;
+    } catch (_) {
+      message = '无法读取 ${agent.label} 版本列表，请检查网络或切换查询方式';
+    }
+    if (!mounted || _versionQueries[agent]?.request != request) return;
+    if (route != VersionNetwork.device &&
+        profile != null &&
+        lease != null &&
+        !_connections.isLeaseCurrent(profile, lease)) {
+      versions = null;
+      message = '服务器连接已变化，请重新获取版本';
+    }
+    _versionQueries[agent] = (profileId: profileId, request: null);
+    _setVersionCatalogState(
+      agent,
+      versions: versions,
+      loading: false,
+      error: message,
+    );
   }
 
   void _setVersionCatalogState(
@@ -3120,12 +3209,11 @@ class AppController extends StateNotifier<AppUiState> {
     state = state.copyWith(submitting: true, error: null);
     try {
       await _agents.connect(profile, key.agent);
+      final preferred = settings.preferredModel.trim();
       final session = await _agents.startThread(
         key,
         cwd: profile.workspace.trim().isEmpty ? null : profile.workspace.trim(),
-        model: settings.preferredModel.trim().isEmpty
-            ? null
-            : settings.preferredModel.trim(),
+        model: _modelForRequest(key, preferred, null),
         approvalMode: profile.approvalMode,
         sandbox: profile.approvalMode.sandbox,
       );
@@ -4599,11 +4687,7 @@ class AppController extends StateNotifier<AppUiState> {
             (_sessionNavigationGenerations[key] ?? 0) ==
                 sendNavigationGeneration);
     final modelSettings = profile.modelSettings(state.activeAgent);
-    final model = state.selectedModel?.trim().isNotEmpty == true
-        ? state.selectedModel
-        : modelSettings.preferredModel.trim().isEmpty
-        ? null
-        : modelSettings.preferredModel.trim();
+    final selectedModel = state.selectedModel;
     final selectedEffort = state.selectedEffort;
     final selectedModels = state.models;
     // 子 Agent 模型只取设置页全局默认值；会话级覆盖已移除，空值表示
@@ -4711,6 +4795,11 @@ class AppController extends StateNotifier<AppUiState> {
         );
         turnId = steeringTurnId;
       } else {
+        final model = _modelForRequest(
+          key,
+          selectedModel,
+          modelSettings.preferredModel,
+        );
         final selectedCustomModel = model == null
             ? null
             : modelSettings.customModels.firstWhereOrNull(
@@ -5735,6 +5824,33 @@ class AppController extends StateNotifier<AppUiState> {
     });
   }
 
+  // A native ID can be checked from initialize even while the model list is
+  // still loading. Never promote a stale provider preference to an override.
+  String? _modelForRequest(
+    AgentConnectionKey key,
+    String? selected,
+    String? preferred,
+  ) {
+    for (final value in [selected, preferred]) {
+      final model = value?.trim() ?? '';
+      if (model.isNotEmpty && _agents.allowsModel(key, model)) return model;
+    }
+    if (key.agent == AgentKind.codex &&
+        (selected?.trim().isNotEmpty == true ||
+            preferred?.trim().isNotEmpty == true)) {
+      final models = state.agentModelLists[key] ?? const <AgentModel>[];
+      return resolveModelSelection(
+        models
+            .where((m) => _agents.allowsModel(key, modelWireName(m)))
+            .toList(),
+        '',
+        '',
+        agent: key.agent,
+      ).model;
+    }
+    return null;
+  }
+
   String? _effortForNewTurn(
     AgentConnectionKey key,
     String? model,
@@ -5953,12 +6069,22 @@ class AppController extends StateNotifier<AppUiState> {
       configuredEffort,
       agent: key.agent,
     );
-    final selectedModel = sameVisibleThread
+    final candidateModel = sameVisibleThread
         ? state.selectedModel
         : sameInitialThread && initialSnapshot!.selectedModel != null
         ? initialSnapshot.selectedModel
         : resolvedModel.model;
-    final candidateEffort = sameVisibleThread
+    final selectedModel = key.agent == AgentKind.codex && candidateModel != null
+        ? _modelForRequest(key, candidateModel, defaults?.preferredModel)
+        : candidateModel;
+    final candidateEffort = selectedModel != candidateModel
+        ? resolveModelSelection(
+            state.models,
+            selectedModel ?? '',
+            defaults?.preferredEffort ?? '',
+            agent: key.agent,
+          ).effort
+        : sameVisibleThread
         ? state.selectedEffort
         : sameInitialThread && initialSnapshot!.selectedEffort != null
         ? initialSnapshot.selectedEffort
@@ -7324,6 +7450,32 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  // A thread can open before model/list finishes. Reconcile a stale provider
+  // choice once the native catalogue and this profile's manual models arrive.
+  // Never rewrite the saved preference or switch an unrelated lane.
+  ResolvedModelSelection? _codexCatalogFallback(
+    AgentConnectionKey key,
+    List<AgentModel> models,
+    AgentModelSettings defaults,
+  ) {
+    if (key.agent != AgentKind.codex ||
+        !_isActiveKey(key) ||
+        state.activeThread == null ||
+        models.isEmpty) {
+      return null;
+    }
+    final selected = state.selectedModel?.trim();
+    if (models.any((m) => m.id == selected || modelWireName(m) == selected)) {
+      return null;
+    }
+    return resolveModelSelection(
+      models,
+      defaults.preferredModel,
+      defaults.preferredEffort,
+      agent: AgentKind.codex,
+    );
+  }
+
   String? _effortAfterCatalogChange(
     AgentConnectionKey key,
     List<AgentModel> models,
@@ -7341,10 +7493,18 @@ class AppController extends StateNotifier<AppUiState> {
             key.agent,
             thread.id,
           )];
-      if ((saved?.model ?? defaults.preferredModel) == model &&
-          (saved?.effort ?? defaults.preferredEffort).trim().toLowerCase() ==
-              'persistent') {
-        return codexEffortForModel(models, model, 'persistent');
+      if (models.any((m) => modelWireName(m) == model || m.id == model)) {
+        final preferred = saved?.model == model
+            ? saved!.effort
+            : defaults.preferredModel == model
+            ? defaults.preferredEffort
+            : '';
+        return resolveModelSelection(
+          models,
+          model,
+          preferred,
+          agent: key.agent,
+        ).effort;
       }
     }
     return codexEffortForModel(models, model, selected);
@@ -7388,13 +7548,17 @@ class AppController extends StateNotifier<AppUiState> {
               customReasoningEfforts: _customModelReasoningEfforts(key.agent),
               cataloglessEfforts: standardReasoningEfforts(key.agent),
             );
+            final fallback = _codexCatalogFallback(key, models, settings);
             state = state.copyWith(
               agentModelLists: Map.unmodifiable({
                 ...state.agentModelLists,
                 key: models,
               }),
               models: _isActiveKey(key) ? models : state.models,
-              selectedEffort: _effortAfterCatalogChange(key, models, settings),
+              selectedModel: fallback?.model ?? state.selectedModel,
+              selectedEffort: fallback != null
+                  ? fallback.effort
+                  : _effortAfterCatalogChange(key, models, settings),
             );
             _scheduleCustomModelSync(key.profileId, key.agent, immediate: true);
             timing.finish(count: models.length);

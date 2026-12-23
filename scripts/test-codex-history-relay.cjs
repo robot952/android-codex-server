@@ -4,7 +4,58 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { providerConfigOverrides } = require("../flutter_app/assets/codex-history-proxy.cjs");
 const { createHistoryRpcBridge } = require("../flutter_app/assets/codex-history-relay.cjs");
+const { bundledModelCatalog } = require("../flutter_app/assets/codex-request-metrics.cjs");
 global.providerConfigOverrides = providerConfigOverrides;
+
+test("only a standard Codex launch can supply a private bundled catalog and advertise its IDs", async t => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const { execFileSync } = require("node:child_process");
+  const dir = fs.mkdtempSync(path.join(require("node:os").tmpdir(), "cli app-server test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bin = path.join(dir, "codex-remote");
+  const launch = "'" + bin + "' app-server";
+  const payload = { models: [{ slug: "gpt-fixture", supported_reasoning_levels: [{ effort: "low" }],
+    model_messages: { instructions_template: "private template" } }] };
+  function fixture(output) {
+    fs.writeFileSync(bin, "#!/bin/sh\n[ \"$*\" = 'debug models --bundled' ] || exit 2\n" +
+      "cat <<'PAYLOAD'\n" + output + "\nPAYLOAD\n", { mode: 0o700 });
+  }
+  fixture(JSON.stringify(payload));
+  for (const command of [launch + " --config x=y", launch + " && echo hi", "env " + launch,
+    launch + " --listen unix:///tmp/not-stdio"]) {
+    assert.equal(bundledModelCatalog(command), null);
+  }
+  const catalog = bundledModelCatalog(launch + " --listen stdio://");
+  assert.ok(catalog);
+  t.after(catalog.close);
+  assert.deepEqual(catalog.ids, ["gpt-fixture"]);
+  const arg = execFileSync("/bin/sh", ["-c", "set -- " + catalog.argument + "; printf '%s' \"$2\""],
+    { encoding: "utf8" });
+  assert.match(arg, /^model_catalog_json=/);
+  const file = JSON.parse(arg.slice("model_catalog_json=".length));
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")), payload);
+  const received = [];
+  const bridge = createHistoryRpcBridge({ bundledModelIds: catalog.ids, send() {},
+    output: line => received.push(JSON.parse(line)) });
+  t.after(() => bridge.close());
+  bridge.writeInput('{"id":10,"method":"initialize","params":{}}\n');
+  await new Promise(resolve => setImmediate(resolve));
+  bridge.writeOutput('{"id":10,"result":{"userAgent":"fixture"}}\n');
+  bridge.writeOutput('{"id":11,"result":{}}\n');
+  assert.deepEqual(received[0].result.codexRemoteBundledModelIds, ["gpt-fixture"]);
+  assert.equal(received[0].result.userAgent, "fixture");
+  assert.deepEqual(received[1].result, {});
+  assert.doesNotMatch(JSON.stringify(received), /private template|model_messages|models\.json/);
+  catalog.close();
+  assert.equal(fs.existsSync(path.dirname(file)), false);
+  for (const output of ["invalid", '{"models":[]}', '{"models":[{"slug":"fixture"}]}',
+    '{"models":[{"slug":" ","supported_reasoning_levels":[]}]}']) {
+    fixture(output);
+    assert.equal(bundledModelCatalog(launch), null);
+  }
+});
 
 test("mobile item pages bound a single huge turn, retain every cursor, and hydrate exact items", async () => {
   const records = Array.from({ length: 57 }, (_, index) => ({

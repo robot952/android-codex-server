@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:codex_remote/src/agent/codex_model_catalog.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/app/request_usage_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
@@ -199,7 +200,80 @@ Future<void> _tapLiveHeader(WidgetTester tester, Finder header) async {
   await tester.tap(header.hitTestable());
 }
 
+Future<void> verifyCodexModelPicker(WidgetTester tester) async {
+  final manager = ServerConnectionManager();
+  final controller = _LayoutController(_MemoryStore(), manager);
+  addTearDown(manager.close);
+  await tester.pumpWidget(
+    ProviderScope(
+      overrides: [appControllerProvider.overrideWith((ref) => controller)],
+      child: MaterialApp(theme: buildCodexTheme(), home: const WorkScreen()),
+    ),
+  );
+  await tester.pump(const Duration(milliseconds: 100));
+  const key = AgentConnectionKey(profileId: 'server', agent: AgentKind.codex);
+  final native = nativeCodexModels(const [
+    AgentModel(
+      id: 'gpt-6.3-astra',
+      description: 'OpenAI GPT routed through Sub2API.',
+    ),
+    AgentModel(
+      id: 'fixture-extra',
+      description: 'Custom model routed through Sub2API.',
+    ),
+  ], const {});
+  controller.showState(
+    AppUiState(
+      screen: AppScreen.work,
+      profiles: const [ServerProfile(id: 'server')],
+      selectedProfileId: 'server',
+      activeThread: const AgentThread(id: 't', title: '档位'),
+      activeAgentCapabilities: AgentCapabilities.codex,
+      models: native,
+      agentModelLists: {key: native},
+      selectedModel: 'gpt-6.3-astra',
+      selectedEffort: 'low',
+    ),
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const Key('composer-model-button')));
+  await tester.pumpAndSettle();
+  expect(find.text('GPT-6.3-Astra'), findsOneWidget);
+  expect(find.textContaining('Sub2API'), findsNothing);
+  expect(find.text('fixture-extra'), findsNothing);
+  for (final effort in ['低', '中', '高', '极高', '最高', 'Ultra']) {
+    expect(find.text(effort), findsWidgets);
+  }
+  expect(find.byKey(const ValueKey('persistent-mode-toggle')), findsOneWidget);
+  await tester.tap(find.text('Ultra'));
+  await tester.pumpAndSettle();
+  expect(controller.state.selectedEffort, 'ultra');
+  await tester.tap(find.byKey(const ValueKey('manage-models')));
+  await tester.pumpAndSettle();
+  expect(find.text('Codex 内置模型'), findsOneWidget);
+  expect(find.text('fixture-extra'), findsNothing);
+  await tester.tap(find.byKey(const ValueKey('add-custom-model')));
+  await tester.pumpAndSettle();
+  await tester.enterText(
+    find.byKey(const ValueKey('custom-model-id')),
+    'fixture-extra',
+  );
+  await tester.pumpAndSettle();
+  await tester.tap(find.byKey(const ValueKey('save-custom-model')));
+  await tester.pumpAndSettle();
+  final models = controller.state.models;
+  expect(models.map((model) => model.id), ['gpt-6.3-astra', 'fixture-extra']);
+  expect(models.first.isCustom, isFalse);
+  expect(models.last.isCustom, isTrue);
+  expect(controller.state.selectedEffort, 'ultra');
+  expect(tester.takeException(), isNull);
+}
+
 void main() {
+  testWidgets(
+    'Codex shows native efforts and only saved extras',
+    verifyCodexModelPicker,
+  );
   TestWidgetsFlutterBinding.ensureInitialized();
 
   testWidgets(

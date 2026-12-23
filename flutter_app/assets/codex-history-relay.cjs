@@ -2,7 +2,7 @@
 
 // Native Codex owns persistence and writer locks. The mobile history endpoints
 // below only project read results; they never rewrite the model's history.
-function createHistoryRpcBridge({ send, output, proxy, timeoutMs = 3000 }) {
+function createHistoryRpcBridge({ send, output, proxy, timeoutMs = 3000, bundledModelIds }) {
   const prefix = `codex-history-${require("node:crypto").randomBytes(16).toString("hex")}-`;
   const pending = new Map();
   const configReads = new Map();
@@ -476,6 +476,7 @@ function createHistoryRpcBridge({ send, output, proxy, timeoutMs = 3000 }) {
     if (initializeId != null && message?.id === initializeId && message.result) {
       initializeId = undefined;
       output(Buffer.from(JSON.stringify({ ...message, result: { ...message.result,
+        ...(bundledModelIds ? { codexRemoteBundledModelIds: bundledModelIds } : {}),
         codexRemoteHistoryVersion: 1, codexRemoteThreadListVersion: 1 } }) + "\n"));
       return;
     }

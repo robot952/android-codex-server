@@ -23,14 +23,17 @@ class NpmVersionCatalog {
   final bool Function(String value) versionPredicate;
   final http.Client? client;
 
+  Uri get registryUri => Uri.parse(
+    'https://registry.npmjs.org/${Uri.encodeComponent(packageName)}',
+  );
+
   Future<List<String>> fetch() async {
     final requestClient = client ?? http.Client();
     final ownsClient = client == null;
     try {
-      final encoded = Uri.encodeComponent(packageName);
       final response = await requestClient
           .get(
-            Uri.parse('https://registry.npmjs.org/$encoded'),
+            registryUri,
             headers: const {'Accept': 'application/vnd.npm.install-v1+json'},
           )
           .timeout(const Duration(seconds: 15));
@@ -41,32 +44,38 @@ class NpmVersionCatalog {
       if (payload is! Map) throw const FormatException('版本列表格式无效');
       final versionsValue = payload['versions'];
       if (versionsValue is! Map) throw const FormatException('版本列表格式无效');
-      final versions = <String>{};
-      for (final key in versionsValue.keys) {
-        final version = key.toString().trim();
-        if (versionPredicate(version)) versions.add(version);
-      }
       final latest = (payload['dist-tags'] is Map)
           ? (payload['dist-tags'] as Map)['latest']?.toString().trim()
           : null;
-      if (latest != null && versionPredicate(latest)) versions.add(latest);
-      if (!versionPredicate(pinnedVersion)) {
-        throw ArgumentError('$label 默认版本格式无效');
-      }
-      if (versions.isEmpty) throw StateError('$label 没有返回可用的稳定版本');
-      versions.add(pinnedVersion);
-      final result = versions.toList()..sort(compareVersionsDescending);
-      // Bound large release histories while preserving the app default.
-      final limited = result.take(100).toList(growable: true);
-      if (!limited.contains(pinnedVersion)) {
-        limited.removeLast();
-        limited.add(pinnedVersion);
-        limited.sort(compareVersionsDescending);
-      }
-      return List<String>.unmodifiable(limited);
+      return stableVersions([
+        ...versionsValue.keys.whereType<String>(),
+        ?latest,
+      ]);
     } finally {
       if (ownsClient) requestClient.close();
     }
+  }
+
+  /// Apply the same compatibility rules to direct and SSH results.
+  List<String> stableVersions(Iterable<String> candidates) {
+    final versions = candidates
+        .map((v) => v.trim())
+        .where(versionPredicate)
+        .toSet();
+    if (!versionPredicate(pinnedVersion)) {
+      throw ArgumentError('$label 默认版本格式无效');
+    }
+    if (versions.isEmpty) throw StateError('$label 没有返回可用的稳定版本');
+    versions.add(pinnedVersion);
+    final result = versions.toList()..sort(compareVersionsDescending);
+    // Bound large release histories while preserving the app default.
+    final limited = result.take(100).toList(growable: true);
+    if (!limited.contains(pinnedVersion)) {
+      limited.removeLast();
+      limited.add(pinnedVersion);
+      limited.sort(compareVersionsDescending);
+    }
+    return List<String>.unmodifiable(limited);
   }
 }
 

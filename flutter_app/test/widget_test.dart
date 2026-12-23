@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:codex_remote/src/agent/remote_version_catalog.dart';
 import 'package:codex_remote/src/app/codex_remote_app.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
@@ -9,7 +10,7 @@ import 'package:codex_remote/src/platform/local_linux_manager.dart';
 import 'package:codex_remote/src/ssh/server_connection_manager.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
 import 'package:dartssh2/dartssh2.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/material.dart' hide ConnectionState;
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -43,8 +44,24 @@ class _VersionEditorController extends AppController {
 
   final List<(String, AgentKind)> versionRefreshes = [];
 
+  final List<(VersionNetwork?, String?)> versionNetworks = [];
+
+  void showConnected(String id) {
+    state = state.copyWith(
+      connectionStates: {
+        id: const ConnectionState(phase: ConnectionPhase.connected),
+      },
+    );
+  }
+
   @override
-  Future<void> refreshAgentVersions(String profileId, AgentKind agent) async {
+  Future<void> refreshAgentVersions(
+    String profileId,
+    AgentKind agent, {
+    VersionNetwork? network,
+    String? proxyUrl,
+  }) async {
+    versionNetworks.add((network, proxyUrl));
     versionRefreshes.add((profileId, agent));
     state = switch (agent) {
       AgentKind.codex => state.copyWith(codexVersions: ['0.162.1']),
@@ -462,6 +479,58 @@ void main() {
     expect(store.value.profiles.single.hostFingerprint, 'SHA256:test');
   });
 
+  testWidgets(
+    'server editor version queries stay bound to the connected identity',
+    (tester) async {
+      const proxy = 'http://proxy.example:8081';
+      final profile = _profile.copyWith(proxyUrl: proxy);
+      final store = _MemoryStore(StoredProfiles(profiles: [profile]));
+      final manager = ServerConnectionManager();
+      final controller = _VersionEditorController(store, manager);
+      addTearDown(manager.close);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [appControllerProvider.overrideWith((ref) => controller)],
+          child: const CodexRemoteApp(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      controller.showConnected(profile.id);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('服务器设置'));
+      await tester.pumpAndSettle();
+      Future<void> tap(Finder target) async {
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      await tap(find.text('高级'));
+      final network = find.byKey(const ValueKey('version-network'));
+      final refresh = find.byTooltip('刷新 Codex 版本列表');
+      await tap(refresh);
+      expect(controller.versionNetworks.single, (VersionNetwork.server, null));
+      await tap(network);
+      await tap(find.text('服务器代理').last);
+      await tap(refresh);
+      expect(controller.versionNetworks.last, (
+        VersionNetwork.serverProxy,
+        proxy,
+      ));
+
+      final address = find.byKey(ValueKey('服务器地址-${profile.id}'));
+      await tester.ensureVisible(address);
+      await tester.enterText(address, 'different.example');
+      await tester.pumpAndSettle();
+      expect(network, findsNothing);
+      await tap(refresh);
+      expect(controller.versionNetworks.last, (VersionNetwork.device, null));
+      expect(store.value.profiles.single, profile);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   for (final (width, textScale) in [(320.0, 1.0), (1220 / 2.75, 2.0)]) {
     testWidgets(
       'server editor Agent versions refresh and save at width=$width scale=$textScale',
@@ -507,6 +576,10 @@ void main() {
           await tester.tap(refresh);
           await tester.pumpAndSettle();
           expect(controller.versionRefreshes.last, (profile.id, agent));
+          expect(controller.versionNetworks.last, (
+            VersionNetwork.device,
+            null,
+          ));
 
           final selector = find.byKey(ValueKey(key));
           await tester.ensureVisible(selector);

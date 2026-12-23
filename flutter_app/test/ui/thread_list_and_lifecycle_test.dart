@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:codex_remote/src/agent/remote_version_catalog.dart';
 import 'package:codex_remote/src/app/codex_remote_app.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/app/request_usage_controller.dart';
@@ -62,8 +63,16 @@ class _ThreadListController extends AppController {
     await loadMoreGate?.future;
   }
 
+  final List<(VersionNetwork?, String?)> versionNetworks = [];
+
   @override
-  Future<void> refreshAgentVersions(String profileId, AgentKind agent) async {
+  Future<void> refreshAgentVersions(
+    String profileId,
+    AgentKind agent, {
+    VersionNetwork? network,
+    String? proxyUrl,
+  }) async {
+    versionNetworks.add((network, proxyUrl));
     versionRefreshes.add(agent);
   }
 
@@ -165,6 +174,103 @@ Future<_ThreadListController> _pumpPagedThreadList(
   controller.showState(state);
   await tester.pumpAndSettle();
   return controller;
+}
+
+Future<void> verifyVersionNetwork(
+  WidgetTester tester, {
+  required String saved,
+  bool onDevice = false,
+}) async {
+  if (!onDevice) {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.reset);
+  }
+  final initial = _pagedThreadListState([]);
+  final profile = initial.profiles.single.copyWith(proxyUrl: saved);
+  final controller = await _pumpPagedThreadList(
+    tester,
+    initial.copyWith(profiles: [profile], codexVersions: const ['0.180.0']),
+  );
+  expect(controller.versionNetworks, isEmpty);
+  await tester.tap(find.byTooltip('设置'));
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Codex 版本'));
+  await tester.pumpAndSettle();
+  expect(controller.versionNetworks.single, (VersionNetwork.server, null));
+  final network = find.byKey(const ValueKey('version-network'));
+  final versions = find.byKey(const ValueKey('codex-version-selector'));
+  await tester.ensureVisible(versions);
+  await tester.tap(versions);
+  await tester.pumpAndSettle();
+  await tester.tap(find.text('Codex 0.180.0').last);
+  await tester.pumpAndSettle();
+
+  Future<void> select(String name) async {
+    await tester.ensureVisible(network);
+    await tester.tap(network);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(name).last);
+    await tester.pumpAndSettle();
+  }
+
+  await select('服务器代理');
+  final proxy = find.byKey(const ValueKey('version-proxy'));
+  expect(tester.widget<TextFormField>(proxy).initialValue, saved);
+  if (saved.isEmpty) {
+    expect(controller.versionNetworks, hasLength(1));
+  } else {
+    expect(controller.versionNetworks.last, (
+      VersionNetwork.serverProxy,
+      saved,
+    ));
+  }
+  const temporary = 'http://other.example:8088';
+  if (onDevice) {
+    await tester.ensureVisible(proxy);
+    await tester.tap(proxy);
+    for (var i = 0; i < 35 && tester.view.viewInsets.bottom == 0; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      if (i == 10 || i == 20) await tester.tap(proxy);
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(tester.view.viewInsets.bottom, greaterThan(0));
+  } else {
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+  }
+  await tester.enterText(proxy, temporary);
+  await tester.pumpAndSettle();
+  final submit = find.byTooltip('通过代理获取版本');
+  await tester.ensureVisible(submit);
+  await tester.pumpAndSettle();
+  expect(submit.hitTestable(), findsOneWidget);
+  final view = tester.view;
+  expect(
+    tester.getBottomRight(submit).dy,
+    lessThanOrEqualTo(
+      (view.physicalSize.height - view.viewInsets.bottom) /
+          view.devicePixelRatio,
+    ),
+  );
+  await tester.tap(submit);
+  if (!onDevice) tester.view.resetViewInsets();
+  await tester.pumpAndSettle();
+  expect(controller.versionNetworks.last, (
+    VersionNetwork.serverProxy,
+    temporary,
+  ));
+  expect(controller.state.profiles.single.proxyUrl, saved);
+  await select('手机直连');
+  expect(controller.versionNetworks.last, (VersionNetwork.device, null));
+  expect(proxy, findsNothing);
+  await select('服务器直连');
+  expect(controller.versionNetworks.last, (VersionNetwork.server, null));
+  expect(find.text('Codex 0.180.0'), findsOneWidget);
+  expect(controller.versionChange, isNull);
+  await tester.tap(find.text('取消'));
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
 }
 
 void main() {
@@ -970,6 +1076,13 @@ void main() {
     },
   );
 
+  for (final saved in ['', 'https://proxy.example:8080']) {
+    testWidgets(
+      'Codex version network and transient proxy, saved=${saved.isNotEmpty}',
+      (tester) => verifyVersionNetwork(tester, saved: saved),
+    );
+  }
+
   for (final agent in [AgentKind.openCode, AgentKind.claudeCode]) {
     testWidgets('${agent.label} version menu applies only its own catalog', (
       tester,
@@ -1026,6 +1139,7 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(controller.versionRefreshes, [agent]);
+      expect(controller.versionNetworks.single, (VersionNetwork.server, null));
       expect(find.text('当前配置：${agent.label} $currentVersion'), findsOneWidget);
       expect(
         tester

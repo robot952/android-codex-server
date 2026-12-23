@@ -13,7 +13,7 @@
 | 应用根组件 | flutter_app/lib/src/app/codex_remote_app.dart |
 | Flutter | 3.44.8 stable |
 | Dart | 3.12.2 |
-| App 版本 | 1.8.233+365，来自 flutter_app/pubspec.yaml |
+| App 版本 | 1.8.235+367，来自 flutter_app/pubspec.yaml |
 | Android | minSdk 26、targetSdk 34、compileSdk 36 |
 | Java / Gradle / AGP / Kotlin | Java 17 / Gradle 9.1.0 / AGP 9.0.1 / Kotlin 2.3.20 |
 | 当前交付目标 | Android Flutter APK、Windows x64 Flutter EXE |
@@ -114,6 +114,7 @@ Debug 日志已经有 Flutter/Android 实现，
 | flutter_app/lib/src/domain/models.dart | Freezed/JSON 领域模型、Agent/线程/时间线/审批/上下文，以及安装/工作区/全局设置状态 | 当前与预留并存 |
 | flutter_app/lib/src/domain/thread_ordering.dart | 会话更新时间单位归一化、稳定降序排列；页面时间标签与排序共用 | 当前运行 |
 | flutter_app/lib/src/domain/model_catalog.dart | 自定义模型 ID/名称/token 上限归一化、远端/自定义目录合并、隐藏、编辑恢复与 API 模型选项映射 | 当前运行；供控制器和展示层共用 |
+| flutter_app/lib/src/agent/codex_model_catalog.dart | 校验 CLI 内置模型 ID，按实际发送的模型 ID 过滤 Codex 目录，处理无中继的兼容路径 | 当前运行 |
 | flutter_app/lib/src/persistence/profile_store.dart | 加密 Profile 存储、边界归一化、旧原生数据迁移 | 当前运行 |
 | flutter_app/lib/src/ssh/server_connection_manager.dart | 每个 profileId 一个主机客户端、锁和 generation | 当前运行 |
 | flutter_app/lib/src/ssh/ssh_server_client.dart | dartssh2 socket、认证、指纹、有界 exec、stdin 脚本、长任务逐行输出、SFTP/PTY 能力 | 当前运行；配置和安装脚本不会进入 SSH 命令参数 |
@@ -124,7 +125,8 @@ Debug 日志已经有 Flutter/Android 实现，
 | flutter_app/lib/src/agent/opencode_agent_client.dart | OpenCode adapter；托管 bridge 命令、运行时、全局设置、Provider 模型映射和自定义模型同步 | 当前运行；复用 Codex JSONL 传输、reducer 和共享状态机 |
 | flutter_app/lib/src/agent/open_code_bootstrap.dart | 固定 OpenCode/共享 Node 探测、两阶段安装、bridge hash 校验和范围受限的卸载 | 当前运行；仅管理当前 SSH 用户目录下的 OpenCode 内容 |
 | flutter_app/lib/src/agent/open_code_bridge_asset.dart | 将打包的 OpenCode bridge 作为受校验安装输入加载 | 当前运行 |
-| flutter_app/lib/src/agent/npm_version_catalog.dart | OpenCode 与 Claude Code 的 npm 稳定版本目录、数值排序、数量边界及错误处理 | 当前运行；与 Codex 目录的加载状态独立 |
+| flutter_app/lib/src/agent/npm_version_catalog.dart | 解析 npm 稳定版本，按数值排序、去重和限制数量 | 当前运行 |
+| flutter_app/lib/src/agent/remote_version_catalog.dart、ui/version_network_field.dart | 通过 SSH 在服务器上查询 CLI 版本，提供服务器直连、服务器代理和设备直连选择 | 当前运行 |
 | flutter_app/assets/opencode-bridge.cjs | OpenCode REST/SSE 到 Agent JSONL 的远端兼容 bridge | 当前运行；只监听远端 loopback 随机端口并启用随机 Basic Auth |
 | flutter_app/lib/src/agent/claude_code_agent_client.dart | Claude Code adapter，复用共享 JSONL，独立启动环境 | 当前运行；Linux SSH |
 | flutter_app/lib/src/agent/claude_code_bootstrap.dart | 探测已有 Claude CLI/Node，按 Profile 版本升级/降级 CLI 并校验、安装连接组件 | 以当前 SSH 用户权限更新现有安装及 App 连接组件，不用 sudo，不改登录或配置 |
@@ -490,7 +492,8 @@ Agent lane 意外断开时页面保留该 lane 的上次成功快照，但连接
 齿轮菜单提供工作目录、当前 Agent 配置和当前 Agent 版本入口，文件管理由顶栏入口打开。
 菜单还提供独立的“消耗统计”，SSH/Agent 离线时仍可进入本机记录；连接依赖的原操作继续灰显。
 Codex、OpenCode、Claude Code 均可从版本弹窗刷新稳定版本列表并选择升级或降级；目录请求与错误独立，
-请求失败仍可使用已保存版本。Claude Code 明确提示直接修改服务器现有 CLI、保留登录配置。
+请求失败仍可使用已保存版本。已连接的 SSH 服务器默认由服务器直连，也可选择服务器代理或手机直连。
+弹窗可临时修改代理，关闭后不会改写服务器下载配置。Claude Code 明确提示直接修改服务器现有 CLI、保留登录配置。
 配置项只在当前 Agent 已连接且声明
 `globalSettings` capability 时可用；打开后先读取远程实际配置。保存会二次确认、更新该服务器该 Agent
 的 `preferredModel/preferredEffort/testModel`，然后重连当前 Agent；测试只发起真实最小模型请求，不会
@@ -582,10 +585,10 @@ Work 页面由 Codex、OpenCode 和 Claude Code 共用，具体操作由当前 `
   `TurnTiming.effort`，不跟随下一条消息的选档变化。淡紫高光沿双环连续移动，每两秒一圈，仅重绘图标。
   系统关闭动画时显示静态淡紫 ∞。输入栏的 ∞ 始终静止。模型和 effort 写入持久化的
   thread preference；模型管理页支持新增、编辑、删除自定义模型，以及隐藏/恢复远端模型。目录按
-  profile + Agent 合并远端模型与本地定义，恢复仍标记为 custom 的远端条目以便继续编辑。草稿按同一
-  复合键 260 ms 防抖保存并在离开或父子会话切换前 flush；
-- 打开模型管理页时，已连接且支持全局设置的 Agent 会读取当前远端配置，并经该服务器请求兼容
-  `/models`；结果按 profile + Agent + request id + connection generation 校验后写入 `apiModelOptions*`。
+  profile + Agent 合并。Codex 只合并当前 CLI 的内置模型和用户手动保存的定义，同 ID 覆盖项继承内置档位。
+  其他 Agent 仍可恢复远端标记为 custom 的条目。草稿按同一复合键 260 ms 防抖保存并在离开或父子会话切换前 flush。
+- 仅在用户点击“新增模型”中的“获取”后，已连接且支持全局设置的 Agent 才通过服务器请求兼容
+  `/models`。结果按 profile + Agent + request id + connection generation 校验后写入 `apiModelOptions*`。
   编辑器可按 ID/显示名筛选有限选项，选择后只回填模型 ID、空显示名和正值 token 上限，不会改写用户
   已填字段或持久化 API key；
 - 顶部历史分页复用旧 Compose 的释放触发状态机：只读取列表顶部的真实 overscroll，不累计重复通知；
@@ -667,8 +670,8 @@ OpenCode 返回 `OpenCodeAgentClient`，Claude Code 返回 `ClaudeCodeAgentClien
 每个 Agent lane 由 `AgentConnectionManager` 以 `profileId + AgentKind` 独立持有 client、锁、事件
 subscription 和 generation。它只在 SSH 主机会话已连接后启动；生产 adapter 随后持有自己的 SSH
 transport。Host 意外断开时独立 Agent 保持运行，Host 单独恢复；用户明确断开、Profile 身份改变或 lane
-被替换时才使 Agent 请求失效并关闭专用 transport。OpenCode 和 Claude Code 使用独立无 PTY exec，Codex 使用独立 SSH
-Unix-socket forward（不支持时回退 exec），均不与 metrics/SFTP 共用 transport 或 stdout。
+被替换时才使 Agent 请求失效并关闭专用 transport。三个 Agent 默认使用独立无 PTY exec，
+Codex 也支持显式启用 Unix-socket forward，均不与 metrics/SFTP 共用 transport 或 stdout。
 
 ### 9.2 Codex JSON-RPC/JSONL（当前实现）
 
@@ -981,7 +984,11 @@ Node/Codex、VS Code、`~/.codex` 账户/配置或工作区。命令固定为
 `CODEX_REMOTE_SSH_PID=$PPID setsid --wait sh -s`，脚本经 stdin 发送，超时 30 分钟，SSH 消失时远端
 watchdog 终止安装进程组。
 
-在服务器设置和会话列表的版本弹窗中按需请求 GitHub 官方稳定 Release 列表，提供 Codex 版本选择和刷新按钮；进入已连接服务器不自动查询版本目录。
+服务器设置和会话列表的版本弹窗按需查询版本目录，进入已连接服务器不会自动查询。
+服务器直连和服务器代理复用当前 SSH 连接，通过 stdin 发送脚本，清除继承的代理变量，
+仅对本次 HTTPS 请求启用所选代理。服务器用 curl 下载固定 npm 包的元数据，Node.js 或 Python 3
+提取稳定版本后通过 SSH 返回列表。Codex 的包为 `@openai/codex`，设备直连仍使用 GitHub 稳定 Release。
+未连接的服务器草稿和 Windows 本机使用设备网络。切换网络或修改临时代理会废弃旧请求，超时不会自动切回手机。
 版本选择保存在服务器 Profile，只影响该服务器用户目录中的 Codex 托管运行时；URL、API Key、Provider、工作目录和会话不变。
 列表请求失败不阻塞连接，已保存版本仍可继续使用。
 三种 Agent 的安装弹窗均由 `RemoteSetupPrompt.targetVersion` 捕获本次安装 Profile 版本，分别展示目标版本
@@ -1783,8 +1790,9 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
     不能因压缩文件名和 UUID 暂存名不同显示两条；受控 picker/Widget 已覆盖，仍需真机厂商选择器回归。
 29. Markdown 远程绝对文件链接只能在当前 SSH profile 内通过 SFTP 下载；必须使用系统保存位置选择器、
     分块写入并清理失败半成品，内部链接不得泄露给外部浏览器（当前已接入，仍需真机回归）。
-30. Codex 模型列表请求必须包含 `includeHidden: true`，展示服务端默认隐藏的所有模型，不仅限于 GPT-6。
-    模型思考档位以服务端元数据为准，同 ID 的自定义模型继承这些能力；用户在 App 中主动隐藏的选择继续保留。
+30. Codex 请求 `model/list` 保留 `includeHidden: true` 和完整分页，展示 CLI 内置模型，包括默认隐藏的内置条目。
+    思考档位以 CLI 内置元数据为准。仅合并用户在当前服务器的 Codex 下手动保存的模型，同 ID 复用内置能力。
+    保留用户主动隐藏的选择。上游目录、旧会话默认值或名称前缀均不能自动注册自定义模型。
 31. 两台手机 App 或手机与 VS Code 打开同一 Codex 对话时，先持有服务端写入权的一端继续工作，后打开
     的一端只读并显示占用提示/重试；默认不得自动抢占、停止另一端回合或关闭服务进程。Codex 主会话的只读
     页面可由用户明确确认“强制接管”，此操作只在当前 SSH 用户范围内匹配并终止 Codex app-server，可能中断
@@ -1817,6 +1825,8 @@ SSH 或 Agent 端到端已经验收；应用内更新的 Android 系统流程仍
     不关闭共享 ADB 服务或 10888 APK 下载服务。
 42. 历史用户消息仅能修改文字，发送时带上原图并从该回合继续原会话。清除后续对话不还原服务器文件。
     发送前无法确认消息身份或读取原图时保留原历史，不允许静默丢图。
+43. 已连接 SSH 服务器的 CLI 版本列表默认经服务器网络查询，可选服务器代理或设备直连。
+    临时查询代理不改变安装代理。查询失败时保留原配置，只有用户主动应用版本才切换 CLI。
 
 ## 15. 修改影响图和顺序
 
@@ -3714,6 +3724,17 @@ request，不能只把全局 timeout 调到很大而留下 pending 请求。
 - SFTP 复制只清理本次成功创建的目标，独占创建失败时保留并发创建的文件或目录。
 - 回归覆盖更新器、SSH、桥接调度与回放、Markdown、导航竞争和 SFTP 创建/清理边界，统一发布门禁记录在
   `.workflow-cache/audit-226-publish.log`。
+
+### 17.111 Codex 内置模型与 CLI 版本查询网络（2026-12-23）
+
+- `1.8.235+367`。标准 SSH 启动命令通过中继调用同一可执行文件的 `debug models --bundled`，
+  写入本次进程专用的临时目录，以 `-c model_catalog_json` 约束 app-server 的模型目录和回合解析。
+  握手只附带 ID，退出时删除临时目录。保留原 Provider、模型请求地址、凭据和配置文件。
+- 未使用中继、探测失败或不支持该参数时，按返回的实际模型 ID 与已核对的内置目录取交集，
+  只补齐缺失的档位。新建会话、恢复偏好及派发消息时根据握手与当前服务器的手动定义校验模型，
+  目录异步返回后恢复匹配的档位。排队后用户删除所选自定义模型时保留待发送消息并提示。
+- 隔离回环实测 CLI `0.171.0` 未内置 GPT-6.3，`0.179.0` 和 `0.180.0` 的
+  `gpt-6.3-astra` 支持六个普通档位及 `persistent`。旧版弹窗提示可选版本，应用不自动升级。
 
 ## 18. 文档维护规则
 
