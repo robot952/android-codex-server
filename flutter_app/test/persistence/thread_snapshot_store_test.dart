@@ -38,12 +38,14 @@ void main() {
     String id = 'thread',
     String text = 'Private conversation 机密内容',
     int? savedAt,
+    bool reachedHistoryStart = false,
   }) => ThreadSessionSnapshot(
     thread: AgentThread(id: id, title: 'Cached task'),
     timeline: [
       TimelineEntry(id: 'message', kind: TimelineKind.agentMessage, text: text),
     ],
     savedAtEpochMillis: savedAt ?? now,
+    reachedHistoryStart: reachedHistoryStart,
   );
 
   File file(String scope, String threadId) {
@@ -59,6 +61,22 @@ void main() {
   tearDown(() async {
     await directory.delete(recursive: true);
   });
+
+  test(
+    'distinguishes a complete history from unverified cursorless previews',
+    () async {
+      for (final known in [true, false]) {
+        final original = snapshot(
+          id: 'history-$known',
+          reachedHistoryStart: known,
+        );
+        await store().write('scope', original);
+        final restored = await store().read('scope', original.thread.id);
+        expect(restored!.nextTurnsCursor, isNull);
+        expect(restored.hasHistoryBoundary, known);
+      }
+    },
+  );
 
   test(
     'round trips all display fields across store instances without ownership',

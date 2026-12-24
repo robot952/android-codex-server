@@ -4,6 +4,65 @@ import 'package:codex_remote/src/domain/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('an overlapping live tail cannot close an older item page', () {
+    final rows = [
+      for (var i = 0; i < 49; i++)
+        TimelineEntry(
+          id: 'row-$i',
+          turnId: 'active',
+          kind: TimelineKind.command,
+        ),
+    ];
+    for (final cache in [rows, rows.sublist(29)]) {
+      final merged = reconcileResumedTimeline(
+        cachedTimeline: cache,
+        cachedNextCursor: null,
+        refreshedTimeline: rows.sublist(29),
+        refreshedNextCursor: 'mobile-items-v1:before-29',
+        cachedThreadUpdatedAt: 10,
+        refreshedThreadUpdatedAt: 10,
+        refreshedItemsView: 'items',
+      );
+      expect(merged.nextCursor, 'mobile-items-v1:before-29');
+      expect(merged.timeline, rows.sublist(29));
+    }
+  });
+
+  test('only a confirmed prefix can close an overlapping bounded page', () {
+    const rows = [
+      TimelineEntry(id: 'one', turnId: 'a', kind: TimelineKind.userMessage),
+      TimelineEntry(id: 'two', turnId: 'b', kind: TimelineKind.agentMessage),
+    ];
+    for (final view in ['items', 'full']) {
+      final cursor = view == 'items' ? 'mobile-items-v1:older' : 'older';
+      final noPrefix = reconcileResumedTimeline(
+        cachedTimeline: [rows.last],
+        cachedNextCursor: null,
+        cachedHistoryStartKnown: true,
+        refreshedTimeline: [rows.last],
+        refreshedNextCursor: cursor,
+        cachedThreadUpdatedAt: 10,
+        refreshedThreadUpdatedAt: 10,
+        refreshedItemsView: view,
+      );
+      expect(noPrefix.nextCursor, cursor);
+      for (final known in [true, false]) {
+        final result = reconcileResumedTimeline(
+          cachedTimeline: rows,
+          cachedNextCursor: null,
+          cachedHistoryStartKnown: known,
+          refreshedTimeline: [rows.last],
+          refreshedNextCursor: cursor,
+          cachedThreadUpdatedAt: 10,
+          refreshedThreadUpdatedAt: 10,
+          refreshedItemsView: view,
+        );
+        expect(result.nextCursor, known ? null : cursor);
+        if (known) expect(result.timeline, rows);
+      }
+    }
+  });
+
   test(
     'bounded item-page resume preserves authoritative answer restrictions',
     () {
@@ -261,6 +320,7 @@ void main() {
         final result = reconcileResumedTimeline(
           cachedTimeline: cached,
           cachedNextCursor: null,
+          cachedHistoryStartKnown: true,
           refreshedTimeline: <TimelineEntry>[cached.last],
           refreshedNextCursor: 'after-turn-2',
           refreshedTurnIds: const <String>['turn-2'],

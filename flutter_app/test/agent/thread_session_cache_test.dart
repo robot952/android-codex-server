@@ -11,6 +11,23 @@ void main() {
   TimelineEntry entry(String id, String text) =>
       TimelineEntry(id: id, kind: TimelineKind.agentMessage, text: text);
 
+  test('only an uninterrupted cache keeps a confirmed history start', () {
+    final cache = ThreadSessionCache(maxEntries: 1);
+    final one = thread('one');
+    final rows = [entry('row', 'message')];
+    cache.put(one, rows, reachedHistoryStart: true);
+    cache.put(one, [...rows, entry('new', 'live')]);
+    expect(cache.get('one')!.reachedHistoryStart, isTrue);
+    cache.put(thread('other'), const []);
+    cache.put(one, rows);
+    expect(cache.get('one')!.hasHistoryBoundary, isFalse);
+    cache.put(one, rows, reachedHistoryStart: true, nextTurnsCursor: 'next');
+    expect(cache.get('one')!.reachedHistoryStart, isFalse);
+    expect(cache.get('one')!.hasHistoryBoundary, isTrue);
+    cache.put(one, rows);
+    expect(cache.get('one')!.hasHistoryBoundary, isFalse);
+  });
+
   test('returns fresh entries and keeps expired entries as stale fallback', () {
     final cache = ThreadSessionCache(
       ttl: const Duration(milliseconds: 100),
@@ -148,11 +165,12 @@ void main() {
         turnId: 'parent-turn',
         subAgentThreadId: 'child-thread',
       ),
-    ]);
+    ], reachedHistoryStart: true);
     cache.put(thread('unrelated'), [entry('message', 'unchanged')]);
 
     expect(cache.updateSubAgentStatus('child-thread', 'completed'), isTrue);
     expect(cache.getStale('parent')?.timeline.single.status, 'completed');
+    expect(cache.getStale('parent')?.reachedHistoryStart, isTrue);
     expect(cache.getStale('unrelated')?.timeline.single.text, 'unchanged');
     expect(cache.updateSubAgentStatus('child-thread', 'completed'), isFalse);
   });

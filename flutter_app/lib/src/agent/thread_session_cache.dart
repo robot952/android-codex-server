@@ -8,6 +8,7 @@ class ThreadSessionSnapshot {
     required List<TimelineEntry> timeline,
     required this.savedAtEpochMillis,
     this.nextTurnsCursor,
+    this.reachedHistoryStart = false,
     this.tokenUsage,
   }) : timeline = List.unmodifiable(timeline);
 
@@ -15,6 +16,11 @@ class ThreadSessionSnapshot {
   final List<TimelineEntry> timeline;
   final int savedAtEpochMillis;
   final String? nextTurnsCursor;
+  // A null cursor also occurs when the first row came from a live delta
+  // after eviction. Only a server page can confirm the start of history.
+  final bool reachedHistoryStart;
+  bool get hasHistoryBoundary =>
+      reachedHistoryStart || nextTurnsCursor?.isNotEmpty == true;
   final TokenUsage? tokenUsage;
 
   ThreadSessionSnapshot copyWith({TokenUsage? tokenUsage}) =>
@@ -23,6 +29,7 @@ class ThreadSessionSnapshot {
         timeline: timeline,
         savedAtEpochMillis: savedAtEpochMillis,
         nextTurnsCursor: nextTurnsCursor,
+        reachedHistoryStart: reachedHistoryStart,
         tokenUsage: tokenUsage ?? this.tokenUsage,
       );
 }
@@ -87,6 +94,7 @@ class ThreadSessionCache {
     AgentThread thread,
     List<TimelineEntry> timeline, {
     String? nextTurnsCursor,
+    bool? reachedHistoryStart,
     TokenUsage? tokenUsage,
   }) {
     if (tokenUsage?.hasKnownContextWindow ?? false) {
@@ -103,12 +111,20 @@ class ThreadSessionCache {
       return;
     }
 
+    // Incremental updates carry the existing boundary forward. A cache miss
+    // cannot inherit a previous snapshot's proof, even for the same thread.
+    final atStart =
+        nextTurnsCursor == null &&
+        (reachedHistoryStart ??
+            _entries[thread.id]?.snapshot.reachedHistoryStart ??
+            false);
     _removeSnapshot(thread.id, invalidate: false);
     final snapshot = ThreadSessionSnapshot(
       thread: thread,
       timeline: timeline,
       savedAtEpochMillis: _nowEpochMillis(),
       nextTurnsCursor: nextTurnsCursor,
+      reachedHistoryStart: atStart,
       tokenUsage: _touch(_contextUsages, thread.id),
     );
     _entries[thread.id] = _WeightedSnapshot(snapshot, weight);
@@ -178,6 +194,7 @@ class ThreadSessionCache {
         timeline: timeline,
         savedAtEpochMillis: snapshot.savedAtEpochMillis,
         nextTurnsCursor: snapshot.nextTurnsCursor,
+        reachedHistoryStart: snapshot.reachedHistoryStart,
         tokenUsage: snapshot.tokenUsage,
       );
       final nextWeight = _snapshotWeight(

@@ -3237,6 +3237,7 @@ class AppController extends StateNotifier<AppUiState> {
         session.thread,
         session.timeline,
         nextTurnsCursor: session.nextTurnsCursor,
+        reachedHistoryStart: _canConfirmHistoryStart(session),
         tokenUsage: session.tokenUsage,
       );
       _rememberNewThreadForTitle(profile, key, session.thread.id);
@@ -4039,6 +4040,8 @@ class AppController extends StateNotifier<AppUiState> {
       parent,
       parentSnapshot.timeline,
       nextTurnsCursor: parentSnapshot.olderTurnsCursor,
+      reachedHistoryStart:
+          parentSnapshot.timeline.length < state.timeline.length ? false : null,
       tokenUsage: parentSnapshot.tokenUsage,
     );
     final frame = _SubAgentNavigationFrame(
@@ -4111,6 +4114,10 @@ class AppController extends StateNotifier<AppUiState> {
         current.activeThread!,
         childSnapshot.timeline,
         nextTurnsCursor: childSnapshot.olderTurnsCursor,
+        reachedHistoryStart:
+            childSnapshot.timeline.length < current.timeline.length
+            ? false
+            : null,
         tokenUsage: childSnapshot.tokenUsage,
       );
     }
@@ -4412,10 +4419,10 @@ class AppController extends StateNotifier<AppUiState> {
   Future<void> _loadOlderTurns({bool automatic = false}) async {
     final profileId = state.selectedProfileId;
     final thread = state.activeThread;
-    final cursor = state.olderTurnsCursor;
+    final initialCursor = state.olderTurnsCursor;
     if (profileId == null ||
         thread == null ||
-        cursor == null ||
+        initialCursor == null ||
         state.olderTurnsLoading ||
         state.loading ||
         (state.screen != AppScreen.work &&
@@ -4430,6 +4437,7 @@ class AppController extends StateNotifier<AppUiState> {
     final connectionGeneration = _agents.generation(key);
     final remoteGeneration = _agents.remoteGeneration(key);
     final requestId = ++_olderTurnsRequestId;
+    var cursor = initialCursor;
     bool isCurrent() =>
         mounted &&
         _olderTurnsRequestId == requestId &&
@@ -4444,44 +4452,68 @@ class AppController extends StateNotifier<AppUiState> {
     );
     if (profile == null) return;
     state = state.copyWith(olderTurnsLoading: true);
+    final visited = <String>{};
+    // A fresh boundary can walk through previously displayed rows. Keep
+    // automatic backfill at one page and bound the work for a manual pull.
+    final pageLimit = automatic ? 1 : 4;
+    DiagnosticTiming? timing;
     try {
-      final page = await _agents.loadOlderTurns(
-        key,
-        threadId: thread.id,
-        cursor: cursor,
-        subAgentCreatedAt: _subAgentThreadCreatedAt(thread),
-      );
-      if (!isCurrent()) return;
-      final childPage = _isolateSubAgentTimeline(key, thread, page.timeline);
-      final nextCursor = childPage.length == page.timeline.length
-          ? page.nextCursor
-          : null;
-      // A fresh cursor can revisit cached turns. Their live entries are newer
-      // than this page and must win while missing older rows are prepended.
-      final history = _isolateSubAgentTimeline(
-        key,
-        thread,
-        _normalizeResumedTimeline(
-          mergeOlderTimelinePage(older: childPage, current: state.timeline),
-        ),
-      );
-      final merged = key.agent == AgentKind.codex
-          ? stripLegacyCodexConfigNotices(history)
-          : history;
-      state = state.copyWith(
-        timeline: merged,
-        olderTurnsCursor: nextCursor,
-        olderTurnsLoading: false,
-      );
-      final cache = _threadCaches.putIfAbsent(key, ThreadSessionCache.new);
-      cache.put(
-        state.activeThread ?? thread,
-        merged,
-        nextTurnsCursor: nextCursor,
-        tokenUsage: state.tokenUsage,
-      );
+      while (isCurrent()) {
+        visited.add(cursor);
+        timing = _startTiming('thread_older_page', key, threadId: thread.id);
+        final page = await _agents.loadOlderTurns(
+          key,
+          threadId: thread.id,
+          cursor: cursor,
+          subAgentCreatedAt: _subAgentThreadCreatedAt(thread),
+        );
+        if (!isCurrent()) return;
+        final childPage = _isolateSubAgentTimeline(key, thread, page.timeline);
+        final nextCursor = childPage.length == page.timeline.length
+            ? page.nextCursor
+            : null;
+        if (nextCursor != null &&
+            (nextCursor.isEmpty || visited.contains(nextCursor))) {
+          throw StateError('历史分页位置未前进，请重新打开对话后再试');
+        }
+        // Read the live rows after every await so deltas received while
+        // paging win over the older snapshot.
+        final current = state.timeline;
+        final history = _isolateSubAgentTimeline(
+          key,
+          thread,
+          _normalizeResumedTimeline(
+            mergeOlderTimelinePage(older: childPage, current: current),
+          ),
+        );
+        final merged = key.agent == AgentKind.codex
+            ? stripLegacyCodexConfigNotices(history)
+            : history;
+        final added = merged.length - current.length;
+        final readAgain =
+            nextCursor != null && added <= 0 && visited.length < pageLimit;
+        state = state.copyWith(
+          timeline: merged,
+          olderTurnsCursor: nextCursor,
+          olderTurnsLoading: readAgain,
+        );
+        final cache = _threadCaches.putIfAbsent(key, ThreadSessionCache.new);
+        cache.put(
+          state.activeThread ?? thread,
+          merged,
+          nextTurnsCursor: nextCursor,
+          reachedHistoryStart:
+              !page.possiblyClipped &&
+              (page.itemsView == 'items' || page.itemsView == 'full'),
+          tokenUsage: state.tokenUsage,
+        );
+        timing.finish(count: added, hasMore: nextCursor != null);
+        if (!readAgain) return;
+        cursor = nextCursor;
+      }
     } catch (error) {
       if (isCurrent()) {
+        timing?.fail(error);
         state = state.copyWith(
           olderTurnsLoading: false,
           error: automatic ? state.error : _message(error, '读取更早历史失败'),
@@ -4489,6 +4521,14 @@ class AppController extends StateNotifier<AppUiState> {
         if (automatic) {
           _diagnostics.warn('Thread', 'recent_history_backfill_failed', error);
         }
+      }
+    } finally {
+      timing?.finish(status: TimingStatus.stale);
+      if (mounted &&
+          requestId == _olderTurnsRequestId &&
+          state.olderTurnsLoading &&
+          _isActiveThread(key, thread.id)) {
+        state = state.copyWith(olderTurnsLoading: false);
       }
     }
   }
@@ -5124,6 +5164,7 @@ class AppController extends StateNotifier<AppUiState> {
           session.thread,
           session.timeline,
           nextTurnsCursor: session.nextTurnsCursor,
+          reachedHistoryStart: _canConfirmHistoryStart(session),
           tokenUsage: session.tokenUsage,
         );
       if (!_isActiveThread(key, thread.id)) return;
@@ -5488,6 +5529,7 @@ class AppController extends StateNotifier<AppUiState> {
                 cachedSnapshot.timeline,
               ),
         cachedNextCursor: cachedSnapshot?.nextTurnsCursor,
+        cachedHistoryStartKnown: cachedSnapshot?.reachedHistoryStart == true,
         refreshedTimeline: refreshedTimeline,
         refreshedNextCursor: refreshedTimeline.length == session.timeline.length
             ? session.nextTurnsCursor
@@ -5518,7 +5560,11 @@ class AppController extends StateNotifier<AppUiState> {
         activeGoal: state.activeGoal,
         targetScreen: AppScreen.work,
       );
-      _cacheActiveThreadSession(key, expectedThreadId: threadId);
+      _cacheActiveThreadSession(
+        key,
+        expectedThreadId: threadId,
+        reachedHistoryStart: _canConfirmHistoryStart(session),
+      );
     } catch (_) {
       // Keep the last snapshot visible. The next tick retries transient SSH
       // or app-server read failures without interrupting the user's view.
@@ -6192,7 +6238,7 @@ class AppController extends StateNotifier<AppUiState> {
       activeGoal: sameInitialThread ? initialSnapshot!.activeGoal : activeGoal,
       timeline: timeline,
       olderTurnsLoading: false,
-      olderTurnsCursor: timeline.length == snapshot.timeline.length
+      olderTurnsCursor: history.length == snapshot.timeline.length
           ? snapshot.nextTurnsCursor
           : null,
       aggregateDiff: sameVisibleThread
@@ -6266,6 +6312,7 @@ class AppController extends StateNotifier<AppUiState> {
     final canReuse =
         freshCached != null &&
         freshCached.timeline.isNotEmpty &&
+        (key.agent != AgentKind.codex || freshCached.hasHistoryBoundary) &&
         !freshCached.thread.isExternallyOwned &&
         targetScreen == AppScreen.work &&
         !isSubAgentThreadSource(thread.source) &&
@@ -6284,6 +6331,7 @@ class AppController extends StateNotifier<AppUiState> {
     final canUseCachedHistory =
         cached != null &&
         cached.timeline.isNotEmpty &&
+        (key.agent != AgentKind.codex || cached.hasHistoryBoundary) &&
         !cached.thread.isExternallyOwned &&
         targetScreen == AppScreen.work &&
         !isSubAgentThreadSource(thread.source) &&
@@ -6456,7 +6504,9 @@ class AppController extends StateNotifier<AppUiState> {
         readOnly:
             targetScreen == AppScreen.agentWork ||
             _threadIsSubAgent(key, thread),
-        cachedSession: reusable == null
+        cachedSession:
+            reusable == null ||
+                (key.agent == AgentKind.codex && !reusable.hasHistoryBoundary)
             ? null
             : AgentSession(
                 thread: reusable.thread,
@@ -6494,6 +6544,7 @@ class AppController extends StateNotifier<AppUiState> {
             ? null
             : _isolateSubAgentTimeline(key, thread, cachedSnapshot.timeline),
         cachedNextCursor: cachedSnapshot?.nextTurnsCursor,
+        cachedHistoryStartKnown: cachedSnapshot?.reachedHistoryStart == true,
         refreshedTimeline: refreshedTimeline,
         refreshedNextCursor: refreshedTimeline.length == session.timeline.length
             ? session.nextTurnsCursor
@@ -6527,7 +6578,12 @@ class AppController extends StateNotifier<AppUiState> {
         turnIds: session.turnIds,
         itemsView: session.itemsView,
       );
-      localTiming.finish(count: resolvedSession.timeline.length);
+      // Compare the incoming continuation here with the visible one in
+      // thread_open. Never log the cursor or the messages it points to.
+      localTiming.finish(
+        count: resolvedSession.timeline.length,
+        hasMore: session.nextTurnsCursor?.isNotEmpty == true,
+      );
       if (mounted &&
           _isCurrentSessionNavigation(key, navigationGeneration, thread.id)) {
         _diagnostics.info(
@@ -6582,7 +6638,14 @@ class AppController extends StateNotifier<AppUiState> {
           );
           localTiming.finish();
         }
-        _cacheActiveThreadSession(key, expectedThreadId: thread.id);
+        final reliableSnapshot =
+            resumeBuffer?.overflowed != true &&
+            _canConfirmHistoryStart(session);
+        _cacheActiveThreadSession(
+          key,
+          expectedThreadId: thread.id,
+          reachedHistoryStart: reliableSnapshot,
+        );
         final snapshotKey = threadPreferenceKey(
           key.profileId,
           key.agent,
@@ -6590,11 +6653,8 @@ class AppController extends StateNotifier<AppUiState> {
         );
         _liveThreadSnapshots.remove(snapshotKey);
         if (!resolvedSession.thread.isExternallyOwned &&
-            (session.itemsView == 'full' ||
-                session.itemsView == 'items' ||
-                session.itemsView == 'cached') &&
-            cache.getStale(thread.id) != null &&
-            resumeBuffer?.overflowed != true) {
+            reliableSnapshot &&
+            cache.getStale(thread.id) != null) {
           _liveThreadSnapshots[snapshotKey] = (
             _agents.generation(key),
             _agents.remoteGeneration(key),
@@ -6620,7 +6680,7 @@ class AppController extends StateNotifier<AppUiState> {
         }
         timing.finish(
           count: resolvedSession.timeline.length,
-          hasMore: resolvedSession.nextTurnsCursor?.isNotEmpty == true,
+          hasMore: state.olderTurnsCursor?.isNotEmpty == true,
           cacheHit: session.itemsView == 'cached',
         );
       } else if (resumeBuffer != null) {
@@ -6789,6 +6849,7 @@ class AppController extends StateNotifier<AppUiState> {
   void _cacheActiveThreadSession(
     AgentConnectionKey key, {
     String? expectedThreadId,
+    bool? reachedHistoryStart,
   }) {
     if (!mounted || !_isActiveKey(key)) return;
     final activeThread = state.activeThread;
@@ -6801,6 +6862,7 @@ class AppController extends StateNotifier<AppUiState> {
       activeThread,
       _isolateSubAgentTimeline(key, activeThread, state.timeline),
       nextTurnsCursor: state.olderTurnsCursor,
+      reachedHistoryStart: reachedHistoryStart,
       tokenUsage: state.tokenUsage,
     );
     if (!state.loading) _saveStoredThread(key, activeThread.id);
@@ -6929,6 +6991,7 @@ class AppController extends StateNotifier<AppUiState> {
         snapshot.thread,
         timeline,
         nextTurnsCursor: snapshot.nextTurnsCursor,
+        reachedHistoryStart: snapshot.reachedHistoryStart,
         tokenUsage: snapshot.tokenUsage,
       );
       // Only paint cached content. Status, ownership, approvals and input remain
@@ -10177,6 +10240,12 @@ String _notificationString(Map<String, Object?>? value, List<String> keys) {
   return '';
 }
 
+// A projection without item bodies or a clipped response cannot certify
+// that a missing continuation covers all older messages.
+bool _canConfirmHistoryStart(AgentSession session) =>
+    !session.possiblyClipped &&
+    const {'full', 'items', 'cached'}.contains(session.itemsView);
+
 final class ResumedTimelineMerge {
   const ResumedTimelineMerge({required this.timeline, this.nextCursor});
 
@@ -10187,6 +10256,7 @@ final class ResumedTimelineMerge {
 ResumedTimelineMerge reconcileResumedTimeline({
   required List<TimelineEntry>? cachedTimeline,
   required String? cachedNextCursor,
+  bool cachedHistoryStartKnown = false,
   required List<TimelineEntry> refreshedTimeline,
   required String? refreshedNextCursor,
   List<String>? refreshedTurnIds,
@@ -10235,11 +10305,14 @@ ResumedTimelineMerge reconcileResumedTimeline({
         : cached.indexWhere(
             (entry) => entry.id == first.id && entry.turnId == first.turnId,
           );
+    // A common item proves where the tail starts, not that a cache built
+    // from background notifications goes all the way back. Without a proven
+    // boundary use the server page and its matching cursor as a pair.
     final preservePrefix =
-        overlap >= 0 &&
+        overlap > 0 &&
         refreshedNextCursor != null &&
-        (cachedNextCursor == null ||
-            cachedNextCursor.startsWith('mobile-items-v1:'));
+        (cachedHistoryStartKnown ||
+            cachedNextCursor?.startsWith('mobile-items-v1:') == true);
     final details = normalizedRefreshedTimeline.map((entry) {
       final previous = cached.firstWhereOrNull(
         (candidate) =>
@@ -10301,7 +10374,9 @@ ResumedTimelineMerge reconcileResumedTimeline({
       cachedNextCursor.startsWith('mobile-items-v1:') ==
           refreshedNextCursor.startsWith('mobile-items-v1:');
   final cachedBoundaryUsable =
-      (cachedNextCursor != null || refreshedNextCursor == null) &&
+      (cachedNextCursor != null ||
+          (cachedHistoryStartKnown && overlapIndex > 0) ||
+          refreshedNextCursor == null) &&
       cursorFamilyMatches;
   final hasVerifiedOverlap =
       overlapIndex >= 0 && revisionUnchanged && cachedBoundaryUsable;
@@ -10342,7 +10417,6 @@ ResumedTimelineMerge reconcileResumedTimeline({
   }
   final retainCursor =
       hasVerifiedOverlap ||
-      (hasPagedOverlap && revisionUnchanged && cursorFamilyMatches) ||
       unchangedSummary ||
       unchangedNotLoaded ||
       unchangedEmptyPage;

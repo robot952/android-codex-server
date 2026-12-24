@@ -563,6 +563,7 @@ Map<String, Object?> _snapshotJson(ThreadSessionSnapshot snapshot) => {
   'version': _formatVersion,
   'savedAt': snapshot.savedAtEpochMillis,
   'cursor': snapshot.nextTurnsCursor,
+  if (snapshot.reachedHistoryStart) 'reachedHistoryStart': true,
   'thread': {
     'id': snapshot.thread.id, 'title': snapshot.thread.title,
     'preview': snapshot.thread.preview, 'cwd': snapshot.thread.cwd,
@@ -677,6 +678,7 @@ ThreadSessionSnapshot _snapshotFromJson(Map<String, dynamic> value) {
   return ThreadSessionSnapshot(
     savedAtEpochMillis: value['savedAt'] as int,
     nextTurnsCursor: value['cursor'] as String?,
+    reachedHistoryStart: value['reachedHistoryStart'] == true,
     thread: AgentThread(
       id: t['id'] as String,
       title: t['title'] as String,

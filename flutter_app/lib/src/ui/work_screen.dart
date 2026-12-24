@@ -420,7 +420,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                           state.olderTurnsLoading ||
                           _refreshing
                       ? null
-                      : () => _loadOlder(controller),
+                      : () => _loadOlder(controller, state),
                   onScrollNotification: _onTranscriptScroll,
                   onTextSelectionChanged: _pauseFollowOutputForSelection,
                   initialBottomPending: _initialBottomPending,
@@ -1621,14 +1621,15 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     });
   }
 
-  Future<void> _loadOlder(AppController controller) async {
-    if (_refreshing) return;
+  Future<void> _loadOlder(AppController controller, AppUiState source) async {
+    if (_refreshing || !_onConversation(source)) return;
     setState(() {
       _refreshing = true;
       _followOutput = false;
     });
-    await WidgetsBinding.instance.endOfFrame;
     try {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_onConversation(source)) return;
       await controller.loadOlderTurns();
       if (!mounted) return;
       await WidgetsBinding.instance.endOfFrame;
@@ -3157,6 +3158,7 @@ class _Transcript extends StatelessWidget {
                 },
                 child: _LegacyOlderHistoryRefresh(
                   controller: controller,
+                  atStart: !state.loading && state.olderTurnsCursor == null,
                   onRefresh: onRefresh,
                   onRefreshStart: onRefreshStart,
                   refreshing: state.olderTurnsLoading,
@@ -3209,6 +3211,7 @@ typedef _OlderHistoryBuilder =
 class _LegacyOlderHistoryRefresh extends StatefulWidget {
   const _LegacyOlderHistoryRefresh({
     required this.controller,
+    required this.atStart,
     required this.onRefresh,
     required this.onRefreshStart,
     required this.refreshing,
@@ -3216,6 +3219,7 @@ class _LegacyOlderHistoryRefresh extends StatefulWidget {
   });
 
   final ScrollController controller;
+  final bool atStart;
   final Future<void> Function()? onRefresh;
   final VoidCallback onRefreshStart;
   final bool refreshing;
@@ -3394,7 +3398,9 @@ class _LegacyOlderHistoryRefreshState
               ),
             ),
           ),
-          if (!refreshVisible && indicatorHeight > 0)
+          if (!refreshVisible &&
+              indicatorHeight > 0 &&
+              (widget.onRefresh != null || widget.atStart))
             Positioned(
               left: 0,
               right: 0,
@@ -3402,7 +3408,14 @@ class _LegacyOlderHistoryRefreshState
               height: indicatorHeight,
               child: IgnorePointer(
                 child: ClipRect(
-                  child: _OlderHistoryIndicator(loading: false, armed: _armed),
+                  child: widget.atStart
+                      ? Center(
+                          child: Text(
+                            '暂无更早消息',
+                            style: Theme.of(context).textTheme.bodySmall,
+                          ),
+                        )
+                      : _OlderHistoryIndicator(loading: false, armed: _armed),
                 ),
               ),
             ),

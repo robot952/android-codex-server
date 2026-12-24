@@ -1019,6 +1019,198 @@ void main() {
     },
   );
 
+  test('background-only cache cannot swallow a server history cursor', () async {
+    final agent = _ReusableResumeAgent(threads: const [_threadAActive]);
+    final diagnostics = _TimingLogger();
+    final controller = (await _createHarness(
+      agent,
+      diagnostics: diagnostics,
+    )).controller;
+    // Simulate the first notification after the previous transcript was evicted.
+    for (var i = 0; i < 49; i++) {
+      agent.emit(
+        _notificationWithParams('item/completed', {
+          'threadId': _threadA.id,
+          'turnId': 'turn-a',
+          'item': {'type': 'agentMessage', 'id': 'row-$i', 'text': 'body-$i'},
+        }),
+      );
+    }
+    await _drainAsyncWork();
+    final resume = agent.gateNextResume(_threadA.id);
+    controller.openThread(_threadAActive);
+    await _waitUntil(() => agent.resumeCalls.isNotEmpty);
+    expect(controller.state.timeline, hasLength(49));
+    final rows = controller.state.timeline;
+    resume.complete(
+      AgentSession(
+        thread: _threadAActive,
+        timeline: rows.sublist(29),
+        itemsView: 'items',
+        nextTurnsCursor: 'mobile-items-v1:private-boundary',
+      ),
+    );
+    await _waitUntil(() => !controller.state.loading);
+    expect(
+      controller.state.olderTurnsCursor,
+      'mobile-items-v1:private-boundary',
+    );
+    expect(diagnostics.finished('thread_cached_resume'), isEmpty);
+    expect(
+      diagnostics.finished('thread_reconcile').single,
+      contains('hasMore=true'),
+    );
+    expect(
+      diagnostics.finished('thread_open').single,
+      contains('hasMore=true'),
+    );
+    final older = agent.gateNextOlderTurns(_threadA.id);
+    final load = controller.loadOlderTurns();
+    await _waitUntil(() => agent.olderCalls.isNotEmpty);
+    older.complete(
+      AgentTurnsPage(
+        timeline: rows.sublist(9, 29),
+        nextCursor: 'mobile-items-v1:next',
+        itemsView: 'items',
+      ),
+    );
+    await load;
+    expect(controller.state.timeline, rows.sublist(9));
+    expect(controller.state.olderTurnsCursor, 'mobile-items-v1:next');
+    expect(controller.state.running, isTrue);
+    expect(
+      diagnostics.finished('thread_older_page').single,
+      contains('count=20 hasMore=true'),
+    );
+    expect(diagnostics.records.join('\n'), isNot(contains('private-boundary')));
+    expect(diagnostics.records.join('\n'), isNot(contains('body-')));
+  });
+
+  test('one pull skips already visible and empty pages', () async {
+    final agent = _ResumeAgent(threads: const [_threadAActive]);
+    final controller = (await _createHarness(agent)).controller;
+    const recent = TimelineEntry(
+      id: 'latest',
+      turnId: 'turn-a',
+      kind: TimelineKind.agentMessage,
+      text: 'live',
+    );
+    final resume = agent.gateNextResume(_threadA.id);
+    controller.openThread(_threadAActive);
+    await _waitUntil(() => agent.resumeCalls.isNotEmpty);
+    resume.complete(
+      const AgentSession(
+        thread: _threadAActive,
+        timeline: [recent],
+        nextTurnsCursor: 'overlap',
+      ),
+    );
+    await _waitUntil(() => !controller.state.loading);
+    final overlap = agent.gateNextOlderTurns(_threadA.id);
+    final empty = agent.gateNextOlderTurns(_threadA.id);
+    final older = agent.gateNextOlderTurns(_threadA.id);
+    final load = controller.loadOlderTurns();
+    await _waitUntil(() => agent.olderCalls.isNotEmpty);
+    overlap.complete(
+      AgentTurnsPage(
+        timeline: [recent.copyWith(text: 'stale')],
+        nextCursor: 'empty',
+      ),
+    );
+    await _waitUntil(() => agent.olderCalls.length == 2);
+    empty.complete(const AgentTurnsPage(timeline: [], nextCursor: 'earlier'));
+    await _waitUntil(() => agent.olderCalls.length == 3);
+    expect(controller.state.olderTurnsLoading, isTrue);
+    older.complete(
+      const AgentTurnsPage(
+        timeline: [
+          TimelineEntry(
+            id: 'old',
+            turnId: 'turn-a',
+            kind: TimelineKind.agentMessage,
+            text: 'earlier',
+          ),
+        ],
+      ),
+    );
+    await load;
+    expect(agent.olderCalls.map((call) => call.cursor), [
+      'overlap',
+      'empty',
+      'earlier',
+    ]);
+    expect(controller.state.timeline.map((e) => e.text), ['earlier', 'live']);
+    expect(controller.state.olderTurnsCursor, isNull);
+    expect(controller.state.olderTurnsLoading, isFalse);
+  });
+
+  test(
+    'pull bounds skipped pages, retains progress and retries a stuck cursor',
+    () async {
+      final agent = _ResumeAgent(threads: const [_threadAActive]);
+      final controller = (await _createHarness(agent)).controller;
+      final initial = agent.gateNextResume(_threadA.id);
+      controller.openThread(_threadAActive);
+      await _waitUntil(() => agent.resumeCalls.isNotEmpty);
+      initial.complete(
+        const AgentSession(
+          thread: _threadAActive,
+          timeline: [
+            TimelineEntry(
+              id: 'live',
+              kind: TimelineKind.agentMessage,
+              text: 'latest',
+            ),
+            TimelineEntry(
+              id: 'notice-123',
+              kind: TimelineKind.notice,
+              text: 'Codex is ignoring 1 unrecognized configuration setting.',
+            ),
+          ],
+          nextTurnsCursor: 'page-1',
+        ),
+      );
+      await _waitUntil(() => !controller.state.loading);
+      expect(controller.state.timeline.single.id, 'live');
+      expect(controller.state.olderTurnsCursor, 'page-1');
+      for (var i = 2; i <= 5; i++) {
+        agent
+            .gateNextOlderTurns(_threadA.id)
+            .complete(
+              AgentTurnsPage(timeline: const [], nextCursor: 'page-$i'),
+            );
+      }
+      await controller.loadOlderTurns();
+      expect(agent.olderCalls, hasLength(4));
+      expect(controller.state.olderTurnsLoading, isFalse);
+      expect(controller.state.olderTurnsCursor, 'page-5');
+      agent
+          .gateNextOlderTurns(_threadA.id)
+          .complete(const AgentTurnsPage(timeline: [], nextCursor: 'page-5'));
+      await controller.loadOlderTurns();
+      expect(controller.state.error, contains('历史分页位置未前进'));
+      expect(controller.state.olderTurnsLoading, isFalse);
+      expect(controller.state.olderTurnsCursor, 'page-5');
+      agent
+          .gateNextOlderTurns(_threadA.id)
+          .complete(
+            const AgentTurnsPage(
+              timeline: [
+                TimelineEntry(
+                  id: 'start',
+                  kind: TimelineKind.userMessage,
+                  text: 'first',
+                ),
+              ],
+            ),
+          );
+      await controller.loadOlderTurns();
+      expect(agent.olderCalls.last.cursor, 'page-5');
+      expect(controller.state.olderTurnsCursor, isNull);
+      expect(controller.state.timeline.map((row) => row.id), ['start', 'live']);
+    },
+  );
+
   test('live newer item wins an overlapping delayed older page', () async {
     final agent = _ResumeAgent(threads: const [_threadAActive]);
     final harness = await _createHarness(agent);
@@ -1391,6 +1583,69 @@ void main() {
       );
       await _waitUntil(() => !harness.controller.state.loading);
       expect(harness.controller.state.isThreadReadOnly, isTrue);
+    },
+  );
+
+  test(
+    'pre-upgrade disk tail recovers a cursor and remembers the true start',
+    () async {
+      final snapshots = _SnapshotStore();
+      final agent = _ReusableResumeAgent(threads: const [_threadA]);
+      final controller = (await _createHarness(
+        agent,
+        snapshots: snapshots,
+      )).controller;
+      final rows = [
+        for (var i = 0; i < 5; i++)
+          TimelineEntry(
+            id: 'row-$i',
+            turnId: 'same-turn',
+            kind: TimelineKind.agentMessage,
+            text: 'row $i',
+          ),
+      ];
+      final resume = agent.gateNextResume(_threadA.id);
+      controller.openThread(_threadA);
+      await _waitUntil(
+        () => snapshots.reads.isNotEmpty && agent.resumeCalls.isNotEmpty,
+      );
+      snapshots.reads.single.complete(
+        ThreadSessionSnapshot(
+          thread: _threadA,
+          timeline: rows.sublist(1),
+          savedAtEpochMillis: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      await _waitUntil(() => controller.state.timeline.length == 4);
+      expect(controller.state.loading, isTrue);
+      resume.complete(
+        AgentSession(
+          thread: _threadA,
+          timeline: rows.sublist(3),
+          itemsView: 'items',
+          nextTurnsCursor: 'mobile-items-v1:before-3',
+        ),
+      );
+      await _waitUntil(() => !controller.state.loading);
+      expect(controller.state.olderTurnsCursor, 'mobile-items-v1:before-3');
+      agent
+          .gateNextOlderTurns(_threadA.id)
+          .complete(
+            AgentTurnsPage(timeline: rows.take(3).toList(), itemsView: 'items'),
+          );
+      await controller.loadOlderTurns();
+      expect(controller.state.timeline, rows);
+      controller.backToThreadList();
+      expect(snapshots.writes.last.reachedHistoryStart, isTrue);
+      controller.openThread(_threadA);
+      await _waitUntil(
+        () =>
+            controller.state.activeThread != null && !controller.state.loading,
+      );
+      expect(controller.state.timeline, rows);
+      expect(controller.state.olderTurnsCursor, isNull);
+      expect(agent.resumeCalls, hasLength(1));
+      expect(agent.olderCalls, hasLength(1));
     },
   );
 
