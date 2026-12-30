@@ -124,6 +124,14 @@ abstract interface class RemoteServerFileManagerClient {
   );
 }
 
+typedef RemoteImageRevision = ({int sizeBytes, int? modifiedAtEpochMillis});
+
+/// Optional lightweight validator for image bytes cached by the connection
+/// manager. A null modification time means that content reuse is unsafe.
+abstract interface class RemoteServerImageMetadataClient {
+  Future<RemoteImageRevision?> readRemoteImageRevision(String path);
+}
+
 /// Optional bounded SFTP capability used by remote workspace pickers.
 abstract interface class RemoteServerDirectoryClient {
   Future<RemoteDirectoryListing> listDirectories(String? path);
@@ -201,6 +209,7 @@ class DartSshServerClient
     implements
         RemoteServerClient,
         RemoteServerImageClient,
+        RemoteServerImageMetadataClient,
         RemoteServerAttachmentCheckClient,
         RemoteServerAttachmentClient,
         RemoteServerFileClient,
@@ -991,6 +1000,24 @@ class DartSshServerClient
       } finally {
         await file.close();
       }
+    } finally {
+      await sftp.close();
+    }
+  }
+
+  @override
+  Future<RemoteImageRevision?> readRemoteImageRevision(String path) async {
+    final remotePath = path.trim();
+    if (!remotePath.startsWith('/') || remotePath.length > maxRemotePathChars) {
+      throw ArgumentError.value(path, 'path', '图片路径无效');
+    }
+    final sftp = await requireSshClient().sftp();
+    try {
+      final attrs = await sftp.stat(remotePath);
+      final size = attrs.size;
+      final modifiedAt = attrs.modifyTime;
+      if (size == null || size < 1 || modifiedAt == null) return null;
+      return (sizeBytes: size, modifiedAtEpochMillis: modifiedAt * 1000);
     } finally {
       await sftp.close();
     }

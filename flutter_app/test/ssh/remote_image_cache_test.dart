@@ -80,6 +80,35 @@ void main() {
     expect(reads, 4);
   });
 
+  test('reloads the same path when its remote revision changes', () async {
+    final cache = RemoteImageCache();
+    var reads = 0;
+    Future<Uint8List> read(String revision) => cache.read(
+      key('/tmp/same-name.png'),
+      revision: revision,
+      load: (_) async => Uint8List.fromList([++reads]),
+    );
+    expect(await read('3:1000'), [1]);
+    expect(await read('3:1000'), [1]);
+    expect(await read('3:2000'), [2]);
+    expect(await read('4:3000'), [3]);
+    expect(reads, 3);
+  });
+
+  test('does not reuse bytes without a remote modification time', () async {
+    final cache = RemoteImageCache();
+    var reads = 0;
+    Future<Uint8List> read() => cache.read(
+      key('/tmp/same-name.png'),
+      revision: null,
+      forceReload: true,
+      load: (_) async => Uint8List.fromList([++reads]),
+    );
+    expect(await read(), [1]);
+    expect(await read(), [2]);
+    expect(reads, 2);
+  });
+
   test(
     'shares pending downloads and reports progress to every viewer',
     () async {

@@ -360,6 +360,17 @@ class ServerConnectionManager {
     }
     final imageClient = client as RemoteServerImageClient;
     final generation = entry.generation;
+    RemoteImageRevision? remoteRevision;
+    if (client is RemoteServerImageMetadataClient) {
+      remoteRevision = await (client as RemoteServerImageMetadataClient)
+          .readRemoteImageRevision(path.trim());
+      if (!_isConnectedRequest(profileId, entry, client, generation)) {
+        throw StateError('图片读取请求已失效');
+      }
+    }
+    final revision = remoteRevision?.modifiedAtEpochMillis == null
+        ? null
+        : '${remoteRevision!.sizeBytes}:${remoteRevision.modifiedAtEpochMillis}';
     final bytes = await _imageCache.read(
       (
         profileId: profileId,
@@ -367,7 +378,8 @@ class ServerConnectionManager {
         path: path.trim(),
         maxBytes: maxBytes,
       ),
-      forceReload: forceReload,
+      revision: revision,
+      forceReload: forceReload || revision == null,
       load: (reportProgress) async {
         final bytes = await imageClient.readRemoteImage(
           path.trim(),

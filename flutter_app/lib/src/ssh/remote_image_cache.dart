@@ -18,32 +18,33 @@ class RemoteImageCache {
 
   final int maxEntries;
   final int maxBytes;
-  final _images = <RemoteImageCacheKey, Uint8List>{};
+  final _images = <RemoteImageCacheKey, _CachedImage>{};
   final _pending = <RemoteImageCacheKey, _ImageRead>{};
   int _byteCount = 0;
 
   Future<Uint8List> read(
     RemoteImageCacheKey key, {
     required Future<Uint8List> Function(ImageReadProgress progress) load,
+    String? revision = 'unversioned',
     ImageReadProgress? onProgress,
     bool forceReload = false,
   }) {
     final cached = _images.remove(key);
     if (cached != null) {
-      if (!forceReload) {
+      if (!forceReload && revision != null && cached.revision == revision) {
         _images[key] = cached;
-        onProgress?.call(cached.length, cached.length);
-        return Future.value(cached);
+        onProgress?.call(cached.bytes.length, cached.bytes.length);
+        return Future.value(cached.bytes);
       }
-      _byteCount -= cached.length;
+      _byteCount -= cached.bytes.length;
     }
     final pending = _pending[key];
-    if (!forceReload && pending != null) {
+    if (!forceReload && pending != null && pending.revision == revision) {
       pending.listen(onProgress);
       return pending.result;
     }
 
-    final request = _ImageRead()..listen(onProgress);
+    final request = _ImageRead(revision)..listen(onProgress);
     _pending[key] = request;
     request.result = Future.sync(() => load(request.report))
         .then((bytes) {
@@ -53,11 +54,13 @@ class RemoteImageCache {
           // Retain one stable, immutable buffer so Flutter can also reuse its
           // decoded MemoryImage when the same preview is opened again.
           final image = Uint8List.fromList(bytes).asUnmodifiableView();
-          if (identical(_pending[key], request) && image.length <= maxBytes) {
-            _images[key] = image;
+          if (identical(_pending[key], request) &&
+              revision != null &&
+              image.length <= maxBytes) {
+            _images[key] = _CachedImage(image, revision);
             _byteCount += image.length;
             while (_images.length > maxEntries || _byteCount > maxBytes) {
-              _byteCount -= _images.remove(_images.keys.first)!.length;
+              _byteCount -= _images.remove(_images.keys.first)!.bytes.length;
             }
           }
           return image;
@@ -70,9 +73,9 @@ class RemoteImageCache {
   }
 
   void clearProfile(String profileId) {
-    _images.removeWhere((key, bytes) {
+    _images.removeWhere((key, cached) {
       if (key.profileId != profileId) return false;
-      _byteCount -= bytes.length;
+      _byteCount -= cached.bytes.length;
       return true;
     });
     _pending.removeWhere((key, request) {
@@ -92,7 +95,17 @@ class RemoteImageCache {
   }
 }
 
+class _CachedImage {
+  const _CachedImage(this.bytes, this.revision);
+
+  final Uint8List bytes;
+  final String revision;
+}
+
 class _ImageRead {
+  _ImageRead(this.revision);
+
+  final String? revision;
   late final Future<Uint8List> result;
   final listeners = <ImageReadProgress>[];
   (int, int)? progress;

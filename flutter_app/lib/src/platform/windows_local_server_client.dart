@@ -65,6 +65,7 @@ class WindowsLocalServerClient
         RemoteServerAttachmentClient,
         RemoteServerAttachmentCheckClient,
         RemoteServerImageClient,
+        RemoteServerImageMetadataClient,
         RemoteServerFileClient,
         RemoteServerDirectoryClient {
   bool _connected = false;
@@ -630,6 +631,17 @@ class WindowsLocalServerClient
     final bytes = builder.takeBytes();
     if (bytes.length != size) throw StateError('图片读取不完整');
     return bytes;
+  }
+
+  @override
+  Future<RemoteImageRevision?> readRemoteImageRevision(String imagePath) async {
+    _requireConnectedProfile();
+    final stat = await File(imagePath).stat();
+    if (stat.type != FileSystemEntityType.file || stat.size <= 0) return null;
+    return (
+      sizeBytes: stat.size,
+      modifiedAtEpochMillis: stat.modified.millisecondsSinceEpoch,
+    );
   }
 
   @override

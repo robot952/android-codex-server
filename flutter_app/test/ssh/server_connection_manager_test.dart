@@ -86,11 +86,17 @@ class _HangingConnectClient extends _FakeClient {
   Future<void> connect(ServerProfile profile) => Completer<void>().future;
 }
 
-class _FakeImageClient extends _FakeClient implements RemoteServerImageClient {
+class _FakeImageClient extends _FakeClient
+    implements RemoteServerImageClient, RemoteServerImageMetadataClient {
   _FakeImageClient(this.imageResult);
 
   Future<Uint8List> imageResult;
   int imageReads = 0;
+  int revisionReads = 0;
+  RemoteImageRevision? imageRevision = (
+    sizeBytes: 1,
+    modifiedAtEpochMillis: 1_000,
+  );
   String? requestedPath;
   int? requestedLimit;
   void Function(int receivedBytes, int totalBytes)? progressCallback;
@@ -106,6 +112,12 @@ class _FakeImageClient extends _FakeClient implements RemoteServerImageClient {
     requestedLimit = maxBytes;
     progressCallback = onProgress;
     return imageResult;
+  }
+
+  @override
+  Future<RemoteImageRevision?> readRemoteImageRevision(String path) async {
+    revisionReads++;
+    return imageRevision;
   }
 }
 
@@ -322,6 +334,9 @@ void main() {
         progress.add((receivedBytes, totalBytes));
       },
     );
+    while (client.progressCallback == null) {
+      await Future<void>.delayed(Duration.zero);
+    }
     client.progressCallback?.call(2, 3);
     pending.complete(bytes);
     final result = await request;
@@ -352,6 +367,16 @@ void main() {
       );
       expect(original.imageReads, 1);
       original.imageResult = Future.value(Uint8List.fromList([2]));
+      original.imageRevision = (sizeBytes: 1, modifiedAtEpochMillis: 2_000);
+      expect(
+        await manager.readRemoteImage(first.id, '/tmp/image.png'),
+        [2],
+        reason: 'same path with changed remote metadata must be downloaded',
+      );
+      expect(await manager.readRemoteImage(first.id, '/tmp/image.png'), [2]);
+      expect(original.imageReads, 2);
+      expect(original.revisionReads, 4);
+      original.imageResult = Future.value(Uint8List.fromList([2]));
       expect(
         await manager.readRemoteImage(
           first.id,
@@ -360,7 +385,7 @@ void main() {
         ),
         [2],
       );
-      expect(original.imageReads, 2);
+      expect(original.imageReads, 3);
       final changed = first.copyWith(host: 'replacement.example');
       await manager.connect(changed);
       expect(await manager.readRemoteImage(changed.id, '/tmp/image.png'), [3]);
@@ -394,6 +419,35 @@ void main() {
     );
     await manager.close();
   });
+
+  test(
+    'same filename in different directories uses separate cache entries',
+    () async {
+      final client = _FakeImageClient(Future.value(Uint8List.fromList([1])));
+      final manager = ServerConnectionManager(clientFactory: () => client);
+      await manager.connect(first);
+      expect(await manager.readRemoteImage(first.id, '/one/photo.png'), [1]);
+      client.imageResult = Future.value(Uint8List.fromList([2]));
+      expect(await manager.readRemoteImage(first.id, '/two/photo.png'), [2]);
+      expect(client.imageReads, 2);
+      await manager.close();
+    },
+  );
+
+  test(
+    'does not trust a cached image when the server lacks a timestamp',
+    () async {
+      final client = _FakeImageClient(Future.value(Uint8List.fromList([1])))
+        ..imageRevision = (sizeBytes: 1, modifiedAtEpochMillis: null);
+      final manager = ServerConnectionManager(clientFactory: () => client);
+      await manager.connect(first);
+      expect(await manager.readRemoteImage(first.id, '/same.png'), [1]);
+      client.imageResult = Future.value(Uint8List.fromList([2]));
+      expect(await manager.readRemoteImage(first.id, '/same.png'), [2]);
+      expect(client.imageReads, 2);
+      await manager.close();
+    },
+  );
 
   test('lists remote directories through the connected host lane', () async {
     const listing = RemoteDirectoryListing(
