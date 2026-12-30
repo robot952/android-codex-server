@@ -4304,6 +4304,24 @@ class AppController extends StateNotifier<AppUiState> {
     }
   }
 
+  void openServerStatus() {
+    final id = state.selectedProfileId;
+    if (state.screen != AppScreen.threads ||
+        id == null ||
+        state.connectionStates[id]?.phase != ConnectionPhase.connected) {
+      return;
+    }
+    final profile = state.profiles.firstWhereOrNull((p) => p.id == id);
+    if (profile == null || isLocalWindowsProfile(profile)) return;
+    state = state.copyWith(screen: AppScreen.serverStatus);
+  }
+
+  void closeServerStatus() {
+    if (mounted && state.screen == AppScreen.serverStatus) {
+      state = state.copyWith(screen: AppScreen.threads);
+    }
+  }
+
   /// Shows the interactive SSH terminal for the selected server. The PTY is
   /// kept alive by [TerminalManager] when this screen is hidden.
   void openTerminal() {

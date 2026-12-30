@@ -35,6 +35,7 @@ class ServerMetricsStrip extends StatelessWidget {
           '网络下载 ${_formatNetworkRate(download, compact: false)}，'
           '上传 ${_formatNetworkRate(upload, compact: false)}',
       child: Align(
+        widthFactor: 1,
         alignment: Alignment.centerLeft,
         child: FittedBox(
           fit: BoxFit.scaleDown,

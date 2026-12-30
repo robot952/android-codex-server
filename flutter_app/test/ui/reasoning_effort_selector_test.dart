@@ -11,6 +11,7 @@ final _stars = find.byKey(const ValueKey('persistent-effort-track'));
 Future<List<String>> _mount(
   WidgetTester tester, {
   String initial = 'medium',
+  double width = 360,
   bool persistentAvailable = false,
   List<String> options = const ['low', 'medium', 'high', 'ultra'],
   Set<String> disabled = const {},
@@ -24,7 +25,7 @@ Future<List<String>> _mount(
         body: StatefulBuilder(
           builder: (context, setState) => Center(
             child: SizedBox(
-              width: 360,
+              width: width,
               child: ReasoningEffortSelector(
                 value: value,
                 options: options,
@@ -115,12 +116,18 @@ void main() {
     },
   );
 
-  testWidgets('Ultra remains covered and aligned at both track sizes', (
+  testWidgets('thumb reaches both track ends on phone and wide layouts', (
     tester,
   ) async {
-    for (final supported in [false, true]) {
+    for (final (width, supported) in [
+      (360.0, false),
+      (360.0, true),
+      (608.0, false),
+      (608.0, true),
+    ]) {
       final changes = await _mount(
         tester,
+        width: width,
         persistentAvailable: supported,
         options: const ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'],
       );
@@ -141,12 +148,22 @@ void main() {
       expect(colors().first, const Color(0xff6077ea));
       final thumb = tester.getRect(_thumb);
       final label = tester.getRect(_label('Ultra'));
+      final slider = tester.getRect(_slider);
+      expect(thumb.right, closeTo(slider.right, 0.1));
       expect(thumb.center.dx, closeTo(label.center.dx, 0.1));
       expect(thumb.left, lessThan(label.left));
       expect(thumb.right, greaterThan(label.right));
       await tester.drag(_thumb, const Offset(-1500, 0));
       await tester.pumpAndSettle();
       expect(changes, ['ultra', 'low']);
+      expect(tester.getRect(_thumb).left, closeTo(slider.left, 0.1));
+      expect(
+        tester.getCenter(_thumb).dx,
+        closeTo(tester.getCenter(_label('低')).dx, 0.1),
+      );
+      await tester.tap(_label('Ultra'));
+      await tester.pumpAndSettle();
+      expect(tester.getRect(_thumb), thumb);
       expect(tester.takeException(), isNull);
     }
   });

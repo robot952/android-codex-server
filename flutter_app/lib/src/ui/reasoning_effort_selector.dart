@@ -325,8 +325,8 @@ class _ReasoningEffortSelectorState extends State<ReasoningEffortSelector>
 
   Widget _slider(double width) {
     if (_levels.isEmpty) return const SizedBox.shrink();
+    // Match each Expanded label's full cell, even on wide screens.
     final step = width / _levels.length;
-    final thumbWidth = math.min(step, 72.0);
     final darkLabels = _labels(contrast: true);
     final labels = _labels(contrast: false);
     final canDrag = widget.enabled && _levels.length > 1;
@@ -344,7 +344,7 @@ class _ReasoningEffortSelectorState extends State<ReasoningEffortSelector>
           animation: _position,
           builder: (context, _) {
             final position = _position.value;
-            final left = (position + 0.5) * step - thumbWidth / 2;
+            final left = position * step;
             final ultra = _levels.indexOf('ultra');
             final blend = ultra < 0
                 ? 0.0
@@ -391,7 +391,7 @@ class _ReasoningEffortSelectorState extends State<ReasoningEffortSelector>
                 if (_index >= 0)
                   Positioned(
                     left: left,
-                    width: thumbWidth,
+                    width: step,
                     height: _buttonSize,
                     child: ClipRRect(
                       clipper: const _ThumbClipper(),

@@ -188,11 +188,36 @@ class _ThreadListScreenState extends ConsumerState<ThreadListScreen> {
           children: [
             Padding(
               padding: const EdgeInsets.only(left: 18, right: 18, bottom: 1),
-              child: ServerMetricsStrip(
-                metrics: profile == null
-                    ? null
-                    : state.serverMetrics[profile.id],
-                showResourceDetails: true,
+              child: Row(
+                children: [
+                  Flexible(
+                    child: ServerMetricsStrip(
+                      metrics: profile == null
+                          ? null
+                          : state.serverMetrics[profile.id],
+                      showResourceDetails: true,
+                    ),
+                  ),
+                  if (!localWindows && profile != null)
+                    IconButton(
+                      key: const ValueKey('thread-list-server-status'),
+                      tooltip: '更多服务器信息',
+                      onPressed: hostConnected
+                          ? controller.openServerStatus
+                          : null,
+                      icon: const Icon(Icons.insights_rounded),
+                      iconSize: 19,
+                      color: codexMuted,
+                      padding: EdgeInsets.zero,
+                      constraints: const BoxConstraints.tightFor(
+                        width: 40,
+                        height: 32,
+                      ),
+                      style: const ButtonStyle(
+                        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      ),
+                    ),
+                ],
               ),
             ),
             Padding(

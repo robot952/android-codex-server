@@ -17,6 +17,7 @@ import '../ui/file_manager_screen.dart';
 import '../ui/open_conversation_link.dart';
 import '../ui/remote_setup_dialog.dart';
 import '../ui/server_screen.dart';
+import '../ui/server_status_screen.dart';
 import '../ui/thread_list_screen.dart';
 import '../ui/theme.dart';
 import '../ui/terminal_screen.dart';
@@ -322,6 +323,8 @@ class _AppRootState extends ConsumerState<_AppRoot>
               controller.backFromSubAgentThread();
             case AppScreen.fileManager:
               controller.browseFileManagerParent();
+            case AppScreen.serverStatus:
+              controller.closeServerStatus();
             case AppScreen.terminal:
               ref.read(terminalManagerProvider).hide();
               controller.closeTerminal();
@@ -459,6 +462,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
           .loadImagePreview,
     ),
     AppScreen.fileManager => const FileManagerScreen(),
+    AppScreen.serverStatus => const ServerStatusScreen(),
     AppScreen.terminal => TerminalScreen(
       profileId: screen == AppScreen.terminal
           ? ref.read(appControllerProvider).selectedProfileId ?? ''
@@ -472,6 +476,7 @@ class _AppRootState extends ConsumerState<_AppRoot>
     AppScreen.work => 2,
     AppScreen.agentWork => 3,
     AppScreen.fileManager => 2,
+    AppScreen.serverStatus => 2,
     AppScreen.terminal => 2,
   };
 

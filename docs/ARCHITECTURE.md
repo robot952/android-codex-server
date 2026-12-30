@@ -135,6 +135,9 @@ Debug 日志已经有 Flutter/Android 实现，
 | flutter_app/lib/src/agent/codex_protocol.dart | JSONL 编解码、兼容 payload 解析和有界字段 | 当前运行 |
 | flutter_app/lib/src/agent/thread_session_cache.dart | 每个 Agent lane 的有界会话/时间线/上下文内存缓存 | 当前运行；由 AppController 接入 Work 恢复 |
 | flutter_app/lib/src/ssh/server_metrics.dart | Linux CPU、内存、磁盘和网络采样脚本及有界结果解析 | 当前运行 |
+| flutter_app/lib/src/ssh/server_status.dart、flutter_app/lib/src/domain/server_status.dart | 详情页专用 Linux 采样、计数器差分和快照 | 当前运行 |
+| flutter_app/lib/src/app/server_status_monitor.dart | 详情页可见时调度单路采样、检查 SSH 连接、维护最近五分钟曲线 | 当前运行 |
+| flutter_app/lib/src/ui/server_status_screen.dart、server_status_charts.dart、server_status_sections.dart | 状态详情入口、实时曲线和可折叠的资源明细 | 当前运行 |
 | flutter_app/lib/src/ui/server_screen.dart | 服务器列表、设置编辑、私钥导入、连接遮罩和外链 | 当前运行 |
 | flutter_app/lib/src/ui/thread_list_screen.dart | Codex/OpenCode/Claude Code lane 切换、搜索/刷新、真实会话列表、新建入口、运行状态、工作目录、Agent 配置、终端和文件管理入口 | 当前运行；三种 Agent 均由真实 adapter 驱动，配置入口按 capability 显示 |
 | flutter_app/lib/src/ui/agent_settings_dialog.dart | 服务器实际配置、草稿 URL/Key/代理模型获取与下拉选择、模型/effort、Codex 自定义 Provider 的 WebSocket/HTTPS 传输选择、带动画的真实测试、回显和保存确认 | 当前运行；Codex/OpenCode/Claude Code 后端均已接入 |
@@ -248,6 +251,7 @@ AppScreen.work     -> WorkScreen
 AppScreen.agentWork -> WorkScreen（与 Work 共用页面；标题、返回方向和会话状态按子 Agent 独立处理）
 AppScreen.fileManager -> FileManagerScreen
 AppScreen.terminal -> TerminalScreen
+AppScreen.serverStatus -> ServerStatusScreen
 ~~~
 
 AnimatedSwitcher 提供前进/返回的淡入滑入动画。Work 顶部返回按钮调用 `backToThreadList`；文件管理通过
@@ -393,6 +397,17 @@ AppRoot 仅在 App 位于前台且当前页面是服务器列表或会话列表�
 profile，随后每 10 秒刷新；会话列表只刷新当前 profile。进入 Work 页面或切到后台后停止计时器。
 断开、删除、掉线、关闭或连接身份变化会清除对应指标；旧 client/generation 的迟到结果必须丢弃。
 采样失败保留 SSH connected 状态，只在该 profile 的 ServerMetrics.error 中记录简短原因。
+
+会话列表网速右侧的“更多服务器信息”按钮打开当前 SSH 主机的独立详情页。原有数字点击提示保留，
+本机 Windows Host 不显示 Linux 详情入口。只有详情页处于前台、连接可用且没有其他页面或设置弹层
+遮挡时，ServerStatusMonitor 才执行只读采集。首帧和手动刷新读取完整信息。每次请求结束约 2 秒后
+读取一次 CPU、内存、磁盘和网络计数器，距上次完整采样至少 15 秒才再带上进程、挂载点、TCP、
+温度、GPU 和系统信息。速率按远端运行时长差分，首帧留空。进程按 ps 生命周期平均 CPU 排序，
+只返回进程名，不传命令参数。驱动不提供的指标不作零值显示。
+
+详情使用已认证连接，每次执行限时 10 秒、输出上限 64 KiB，不并发轮询。采集失败保留上次结果，
+10 秒后重试。切后台、离开、断连时停止详情调度并丢弃过期结果，恢复或换连接后重新建立基线。
+仅在页面内存保留最近五分钟、最多 151 次采样。列表与后台的基础采样不调用详情脚本。
 
 ### 7.5 SSH 终端（当前实现）
 
@@ -3761,6 +3776,12 @@ request，不能只把全局 timeout 调到很大而留下 pending 请求。
   用户仍可点“重新加载图片”强制读取。该内存缓存不是断网持久缓存。
 - `test/ssh/remote_image_cache_test.dart` 和 `test/ssh/server_connection_manager_test.dart`
   覆盖同路径元数据变化、无时间戳和强制刷新。
+
+### 17.114 按需查看服务器状态和宽屏思考强度滑块（2026-12-30）
+
+- `1.8.238+370` 从最近任务页进入服务器状态。点选概览卡可切换大图指标和 1 分钟、5 分钟窗口，
+  点按或横滑查看历史读数。按需采集范围见 7.4 节。测试覆盖脚本解析、延迟回包、页面生命周期及图表手势。
+- 思考强度白色滑块采用标签实际档宽，去除 72dp 上限。覆盖 360dp、608dp、有无持续按钮的首尾对齐。
 
 ## 18. 文档维护规则
 

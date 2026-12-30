@@ -672,7 +672,15 @@ class LocalRemoteFileUpload {
   final Stream<List<int>> chunks;
 }
 
-enum AppScreen { servers, threads, work, agentWork, fileManager, terminal }
+enum AppScreen {
+  servers,
+  threads,
+  work,
+  agentWork,
+  fileManager,
+  terminal,
+  serverStatus,
+}
 
 enum SandboxChoice {
   readOnly('read-only', 'readOnly', '只读'),
