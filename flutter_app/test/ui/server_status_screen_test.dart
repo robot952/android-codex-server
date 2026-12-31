@@ -8,6 +8,7 @@ import 'package:codex_remote/src/ssh/server_process.dart';
 import 'package:codex_remote/src/ssh/server_storage.dart';
 import 'package:codex_remote/src/ssh/server_system.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
+import 'package:codex_remote/src/ui/server_status_charts.dart';
 import 'package:codex_remote/src/ui/server_status_screen.dart';
 import 'package:codex_remote/src/ui/thread_list_screen.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
@@ -47,6 +48,12 @@ class _Controller extends AppController {
 
   @override
   Future<void> refreshServerMetrics(String profileId) async {}
+
+  void setConnected(bool connected) {
+    state = state.copyWith(
+      connectionStates: connected ? {_profile.id: _connected} : {},
+    );
+  }
 }
 
 class _StatusClient extends Fake
@@ -94,7 +101,8 @@ cpu ${1000 + requests * 100} ${500 + requests * 20}
 cpu0 ${1000 + requests * 100} ${500 + requests * 20}
 MemTotal: 8000000
 MemAvailable: 6000000
-net enx12345 2300 1300
+disk sda ${requests * 4} ${requests * 2}
+net enx12345 ${requests * 2300} ${requests * 1300}
 details
 system 1 1 1 1 2 demo.service 1 1 0 0 1
 storage 1 4 3 0
@@ -174,25 +182,33 @@ void main() {
       await tester.pumpAndSettle();
       expect(client.requests, 3);
 
-      final route = Navigator.of(
-        tester.element(find.byType(ServerStatusScreen)),
-      );
-      route.push<void>(MaterialPageRoute(builder: (_) => const Scaffold()));
+      await tester.tap(find.byTooltip('分享状态卡片'));
       await tester.pumpAndSettle();
-      await tester.pump(const Duration(seconds: 5));
-      expect(client.requests, 3);
-      route.pop();
+      expect(find.text('分享图片'), findsOneWidget);
+      await tester.pump(const Duration(seconds: 4));
+      expect(client.requests, 5);
+      await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(client.requests, 4);
+      expect(client.requests, 5);
+      final history = tester
+          .widget<ServerStatusCharts>(find.byType(ServerStatusCharts))
+          .history;
+      expect(history, hasLength(5));
+      expect(history[2].cpuPercent, isNull); // New baseline after background.
+      for (final sample in history.skip(3)) {
+        expect(sample.cpuPercent, 80);
+        expect(sample.diskReadBytesPerSecond, 1024);
+        expect(sample.downloadBytesPerSecond, 1150);
+      }
       await tester.tap(find.byTooltip('刷新服务器状态'));
       await tester.pump();
-      expect(client.requests, 5);
+      expect(client.requests, 6);
 
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
       await tester.pump(const Duration(seconds: 15));
       expect(find.byType(ThreadListScreen), findsOneWidget);
-      expect(client.requests, 5);
+      expect(client.requests, 6);
       controller.showList(connected: false);
       await tester.pump();
       expect(tester.widget<IconButton>(button).onPressed, isNull);
@@ -201,12 +217,12 @@ void main() {
   );
 
   testWidgets(
-    'storage, jobs, services and accounts are independent foreground routes',
+    'overview keeps sampling while each inventory refreshes independently',
     (tester) async {
       tester.view.devicePixelRatio = 1;
       tester.view.physicalSize = const Size(390, 900);
       addTearDown(tester.view.reset);
-      final (_, client) = await _openList(tester);
+      final (controller, client) = await _openList(tester);
       await tester.tap(button);
       await tester.pumpAndSettle();
       expect(client.inventories, isEmpty);
@@ -257,7 +273,7 @@ void main() {
         }
         final count = client.requests;
         await tester.pump(const Duration(seconds: 16));
-        expect(client.requests, count);
+        expect(client.requests, count + 8, reason: title);
         expect(client.inventories, expected);
         expect(client.processReads, 0);
         if (title == '存储') {
@@ -269,6 +285,7 @@ void main() {
           await tester.pumpAndSettle();
           expected.add(source);
           expect(client.inventories, expected);
+          final beforePause = client.requests;
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.inactive,
           );
@@ -280,6 +297,7 @@ void main() {
           );
           await tester.pump(const Duration(minutes: 1));
           expect(client.inventories, expected);
+          expect(client.requests, beforePause);
           tester.binding.handleAppLifecycleStateChanged(
             AppLifecycleState.hidden,
           );
@@ -292,10 +310,48 @@ void main() {
           await tester.pumpAndSettle();
           expected.add(source);
           expect(client.inventories, expected);
+          expect(client.requests, beforePause + 1);
         }
+        if (title == '定时任务') {
+          controller.setConnected(false);
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 20));
+          expect(client.requests, count + 8);
+          expect(client.inventories, expected);
+          controller.setConnected(true);
+          await tester.pumpAndSettle();
+          expected.add(source);
+          expect(client.inventories, expected);
+          expect(client.requests, count + 9);
+        }
+        final beforeReturn = client.requests;
         await tester.binding.handlePopRoute();
+        // A pop must not trigger a fresh baseline. The regular timer may
+        // legitimately fire while the reverse transition is animating.
+        await tester.pump();
+        expect(client.requests, beforeReturn, reason: title);
+        await tester.pump(const Duration(seconds: 2));
+        expect(client.requests, beforeReturn + 1, reason: title);
         await tester.pumpAndSettle();
-        expect(client.requests, greaterThan(count));
+      }
+      final overview = find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      tester.state<ScrollableState>(overview).position.jumpTo(0);
+      await tester.pumpAndSettle();
+      final history = tester
+          .widget<ServerStatusCharts>(find.byType(ServerStatusCharts))
+          .history;
+      expect(history, hasLength(client.requests));
+      // Eight samples from the last child plus the one after returning.
+      for (final sample in history.skip(history.length - 9)) {
+        expect(sample.cpuPercent, 80);
+        expect(sample.memoryPercent, 25);
+        expect(sample.diskReadBytesPerSecond, 1024);
+        expect(sample.downloadBytesPerSecond, 1150);
       }
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
@@ -368,12 +424,16 @@ void main() {
     expect(find.text('dart (23)'), findsOneWidget);
     final detailReads = client.requests;
     await tester.pump(const Duration(seconds: 10));
-    expect(client.requests, detailReads);
+    expect(client.requests, detailReads + 5);
     expect(client.processReads, 1);
     await tester.tap(find.byTooltip('进程操作 23'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('停止 (SIGTERM)'));
     await tester.pumpAndSettle();
+    final beforeConfirmation = client.requests;
+    await tester.pump(const Duration(seconds: 4));
+    expect(client.requests, beforeConfirmation + 2);
+    expect(client.processReads, 1);
     expect(client.signals, isEmpty);
     await tester.tap(find.byKey(const ValueKey('process-confirm-signal')));
     await tester.pumpAndSettle();
@@ -403,7 +463,6 @@ void main() {
     expect(client.processReads, 4);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    expect(client.requests, greaterThan(detailReads));
     await tester.pump(const Duration(seconds: 6));
     expect(client.processReads, 4);
     await tester.pumpAndSettle();

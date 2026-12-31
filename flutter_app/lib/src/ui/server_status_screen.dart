@@ -23,7 +23,7 @@ class ServerStatusScreen extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final (profile, connected, visible) = ref.watch(
+    final (profile, connected, inServerStatus) = ref.watch(
       appControllerProvider.select((state) {
         final id = state.selectedProfileId;
         return (
@@ -42,7 +42,9 @@ class ServerStatusScreen extends ConsumerWidget {
       key: ValueKey(profile.id),
       profile: profile,
       connected: connected,
-      visible: visible && ModalRoute.isCurrentOf(context) != false,
+      // Detail routes and sheets cover the overview but share its sampling
+      // session. Only leaving server status should end it during navigation.
+      inServerStatus: inServerStatus,
       onBack: ref.read(appControllerProvider.notifier).closeServerStatus,
     );
   }
@@ -53,13 +55,13 @@ class _StatusView extends ConsumerStatefulWidget {
     super.key,
     required this.profile,
     required this.connected,
-    required this.visible,
+    required this.inServerStatus,
     required this.onBack,
   });
 
   final ServerProfile profile;
   final bool connected;
-  final bool visible;
+  final bool inServerStatus;
   final VoidCallback onBack;
 
   @override
@@ -90,8 +92,9 @@ class _StatusViewState extends ConsumerState<_StatusView>
     _sync();
   }
 
-  void _sync() =>
-      _monitor.setActive(_foreground && widget.visible && widget.connected);
+  void _sync() => _monitor.setActive(
+    _foreground && widget.inServerStatus && widget.connected,
+  );
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
@@ -120,7 +123,9 @@ class _StatusViewState extends ConsumerState<_StatusView>
   Future<void> _refresh() => _monitor.refresh(full: true);
 
   void _open(Widget screen) {
-    if (!widget.visible || ModalRoute.of(context)?.isCurrent != true) return;
+    if (!widget.inServerStatus || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
     Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => screen));
   }
 
@@ -174,6 +179,11 @@ class _StatusViewState extends ConsumerState<_StatusView>
 
   @override
   Widget build(BuildContext context) {
+    // An opaque detail page mutes the covered route. Skip rebuilding its
+    // charts until it becomes visible again, without stopping the monitor.
+    final Listenable updates = TickerMode.valuesOf(context).enabled
+        ? _monitor
+        : kAlwaysDismissedAnimation;
     return Scaffold(
       appBar: AppBar(
         leading: BackButton(onPressed: widget.onBack),
@@ -184,7 +194,7 @@ class _StatusViewState extends ConsumerState<_StatusView>
         ),
         actions: [
           ListenableBuilder(
-            listenable: _monitor,
+            listenable: updates,
             builder: (context, _) => IconButton(
               tooltip: '分享状态卡片',
               onPressed: _monitor.history.isEmpty
@@ -203,7 +213,7 @@ class _StatusViewState extends ConsumerState<_StatusView>
       body: SafeArea(
         top: false,
         child: ListenableBuilder(
-          listenable: _monitor,
+          listenable: updates,
           builder: (context, _) {
             final status = _monitor.history.lastOrNull;
             final error = widget.connected
