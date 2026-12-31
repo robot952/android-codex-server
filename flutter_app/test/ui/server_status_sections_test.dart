@@ -90,7 +90,7 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  testWidgets('CPU grid always has six columns with labels above usage', (
+  testWidgets('CPU grid keeps six columns and stacks labels without MHz', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -111,6 +111,7 @@ void main() {
             for (var i = 0; i < count; i++)
               (
                 id: i,
+                mhz: null,
                 cpuPercent: i == 0
                     ? null
                     : i == 1
@@ -154,6 +155,82 @@ void main() {
     await tester.tap(find.text('CPU 核心'));
     await tester.pumpAndSettle();
     expect(find.text('C31'), findsOneWidget);
+  });
+
+  testWidgets('short CPU rows start at the first full-grid column', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final width in [320.0, 390.0, 600.0]) {
+      tester.view.physicalSize = Size(width, 800);
+      final columns = <Rect>[];
+      for (final count in [6, 2, 1, 3, 4, 5, 8]) {
+        await show(
+          tester,
+          ServerStatus(
+            sampledAt: at,
+            cores: [
+              for (var i = 0; i < count; i++)
+                (id: i, cpuPercent: 4.0, mhz: i.isEven ? 2600.0 : null),
+            ],
+          ),
+        );
+        for (var i = 0; i < count; i++) {
+          final tile = tester.getRect(
+            find
+                .ancestor(of: find.text('C$i'), matching: find.byType(Column))
+                .first,
+          );
+          if (count == 6) columns.add(tile);
+          expect(tile.left, closeTo(columns[i % 6].left, .01));
+          expect(tile.width, closeTo(columns[i % 6].width, .01));
+        }
+        expect(tester.takeException(), isNull);
+      }
+    }
+  });
+
+  testWidgets('frequency sits above ID and usage only for reporting cores', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final (width, scale) in [(360.0, 1.0), (320.0, 2.0)]) {
+      tester.view.physicalSize = Size(width, 800);
+      await show(
+        tester,
+        ServerStatus(
+          sampledAt: at,
+          cpuMHz: 1700,
+          cores: const [
+            (id: 0, cpuPercent: 4.0, mhz: 2600.0),
+            (id: 1, cpuPercent: 5.0, mhz: null),
+            (id: 255, cpuPercent: 100.0, mhz: 800.0),
+          ],
+        ),
+        scale: scale,
+      );
+      expect(find.text('平均 1.70 GHz'), findsOneWidget);
+      expect(find.text('1.70 GHz'), findsNothing);
+      for (final (id, percent, frequency) in [
+        ('C0', '4%', '2.60 GHz'),
+        ('C255', '100%', '0.80 GHz'),
+      ]) {
+        final label = tester.getRect(find.text(id));
+        final usage = tester.getRect(find.text(percent));
+        final freq = tester.getRect(find.text(frequency));
+        expect(label.center.dy, closeTo(usage.center.dy, .01));
+        expect(label.right, lessThan(usage.left));
+        expect(freq.center.dy, lessThan(label.center.dy));
+        expect(freq.center.dx, closeTo((label.left + usage.right) / 2, .01));
+      }
+      final missing = tester.getCenter(find.text('C1'));
+      final usage = tester.getCenter(find.text('5%'));
+      expect(missing.dx, closeTo(usage.dx, .01));
+      expect(missing.dy, lessThan(usage.dy));
+      expect(tester.takeException(), isNull);
+    }
   });
 
   testWidgets(
@@ -312,7 +389,10 @@ void main() {
         uptime: const Duration(days: 10, hours: 12),
         cpuMHz: 2600,
         physicalCoreCount: 1,
-        cores: const [(id: 0, cpuPercent: 50.3), (id: 1, cpuPercent: null)],
+        cores: const [
+          (id: 0, cpuPercent: 50.3, mhz: null),
+          (id: 1, cpuPercent: null, mhz: null),
+        ],
         temperatures: const [
           (name: 'CPU', celsius: 49.3),
           (name: 'nvme composite-0', celsius: 31.1),

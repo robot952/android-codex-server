@@ -1,19 +1,34 @@
+import 'package:collection/collection.dart';
+
 import '../domain/server_status.dart';
 import '../domain/server_system.dart';
 import 'server_system.dart';
 
-// A single non-interactive Linux sample. The fast path reads only procfs
-// counters and gauges. Device-mapper, partitions and loop devices
+// Read MHz once per sample, falling back to cpufreq (kHz) only for missing
+// logical CPUs. The optional fourth cpuN field travels with the tick counters.
+// Device-mapper, partitions and loop devices
 // must not be added to the physical disk counters a second time.
 const _live = r'''
 export LC_ALL=C
 {
 echo CODEX_STATUS
 awk '
-FILENAME=="/proc/uptime" {print "up",$1}
-FILENAME=="/proc/loadavg" {print "load",$1,$2,$3}
+BEGIN {
+  while((getline < "/proc/cpuinfo")>0){
+    if(/^processor/){if(++i>256)break;k="cpu"$NF}
+    if(/^cpu MHz/)mhz[k]=$NF+0
+  }
+}
+NR==1 {print "up",$1}
+NR==2 {print "load",$1,$2,$3}
 /^cpu[0-9]* / && ++n<=257 {
-  printf "%s %.0f %.0f\n",$1,$2+$3+$4+$5+$6+$7+$8+$9,$5+$6
+  f=mhz[$1]
+  if(f<=0 && $1!="cpu"){
+    p="/sys/devices/system/cpu/"$1"/cpufreq/scaling_cur_freq"
+    if((getline v<p)>0)f=v/1000
+    close(p)
+  }
+  printf "%s %.0f %.0f%s\n",$1,$2+$3+$4+$5+$6+$7+$8+$9,$5+$6,(f>0?" "f:"")
   if($1=="cpu")printf "ticks %.0f %s %s %s\n",$2+$3,$4,$5,$6
 }
 /^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SwapTotal|SwapFree|SwapCached):/ {print $1,$2}
@@ -33,10 +48,9 @@ awk '{print "host",$1}' /proc/sys/kernel/hostname
 awk -F'"' '/^PRETTY_NAME=/{print "os",$2;exit}' /etc/os-release
 awk -F': ' '
   /^(model name|Hardware)[ \t]*:/ && !model++ {print "model",$2}
-  /^cpu MHz/ && $2>0 {mhz+=$2;n++}
   /^physical id/ {socket=$2}
   /^core id/ && !seen[socket,$2]++ {cores++}
-  END {if(n)print "mhz",mhz/n;if(cores)print "cores",cores}
+  END {if(cores)print "cores",cores}
 ' /proc/cpuinfo
 ps -eo pid=,pcpu=,pmem=,state=,comm= --sort=-pcpu | awk '
   $4=="R" {r++}
@@ -182,7 +196,7 @@ ServerStatus parseServerStatus(
   final gpuDetails = <String, ServerGpuDetails>{};
   final temperatures = <ServerTemperature>[];
   final gpus = <ServerGpu>[];
-  final rawCores = <int>[];
+  final rawCores = <int, double?>{};
   final networks = <String>[];
   final disks = <String>[];
   var diskCount = 0;
@@ -258,13 +272,16 @@ ServerStatus parseServerStatus(
           bus: _driveField(bus)?.toUpperCase(),
           sizeBytes: _integer(size),
         );
-      case [final key, final a, final b] when cpuKey.hasMatch(key):
+      case [final key, final a, final b, ...]
+          when cpuKey.hasMatch(key) && row.length <= 4:
         final total = _integer(a);
         final idle = _integer(b);
         if (total == null || idle == null || idle > total) continue;
         if (key != 'cpu') {
-          if (rawCores.length >= 256 || counters.containsKey(key)) continue;
-          rawCores.add(int.parse(key.substring(3)));
+          final id = int.parse(key.substring(3));
+          if (rawCores.length >= 256 || rawCores.containsKey(id)) continue;
+          final mhz = row.length == 4 ? _number(row.last) : null;
+          rawCores[id] = mhz != null && mhz > 0 && mhz <= 100000 ? mhz : null;
         }
         counters[key] = (total, idle);
       case ['net' || 'disk', final name, final a, final b]:
@@ -450,6 +467,14 @@ ServerStatus parseServerStatus(
     );
   }
   final cached = details ? null : sameHost;
+  final readings = rawCores.values.nonNulls;
+  var cpuMHz = _number(fields['mhz']);
+  if (readings.isNotEmpty) {
+    cpuMHz = readings.average;
+  } else if (cached != null && cached.cores.every((c) => c.mhz == null)) {
+    // Legacy samples supplied only a whole-host average on slow refreshes.
+    cpuMHz ??= cached.cpuMHz;
+  }
   for (final d in cached?.disks ?? const <ServerDisk>[]) {
     drives[d.name] = (model: d.model, bus: d.bus, sizeBytes: d.sizeBytes);
   }
@@ -506,10 +531,15 @@ ServerStatus parseServerStatus(
     cpuIdlePercent: idle,
     cpuIoWaitPercent: wait,
     cpuOtherPercent: other,
-    cpuMHz: cached?.cpuMHz ?? _number(fields['mhz']),
+    cpuMHz: cpuMHz,
     physicalCoreCount: cached?.physicalCoreCount ?? _integer(fields['cores']),
     cores: [
-      for (final id in rawCores) (id: id, cpuPercent: cpuPercent('cpu$id')),
+      for (final entry in rawCores.entries)
+        (
+          id: entry.key,
+          cpuPercent: cpuPercent('cpu${entry.key}'),
+          mhz: entry.value,
+        ),
     ],
     load1: _number(fields['load1']),
     load5: _number(fields['load5']),

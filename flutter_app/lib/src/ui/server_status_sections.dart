@@ -8,6 +8,8 @@ import 'theme.dart';
 String _percent(double? value) =>
     value == null ? '—' : '${value.toStringAsFixed(1)}%';
 
+String _ghz(double mhz) => '${(mhz / 1000).toStringAsFixed(2)} GHz';
+
 Iterable<Widget> serverStatusSections(
   BuildContext context,
   ServerStatus s, {
@@ -18,15 +20,20 @@ Iterable<Widget> serverStatusSections(
 }) sync* {
   final text = Theme.of(context).textTheme;
   if (s.cores.isNotEmpty) {
+    final hasFrequencies = s.cores.any((core) => core.mhz != null);
     yield _Section(
       'CPU 核心',
       titleSuffix: '(${s.cores.length}t)',
-      caption: s.cpuMHz == null
-          ? null
-          : '${(s.cpuMHz! / 1000).toStringAsFixed(2)} GHz',
-      child: _Grid(
-        columns: 6,
-        children: [for (final core in s.cores) _CoreTile(core)],
+      caption: switch (s.cpuMHz) {
+        null => null,
+        final mhz => hasFrequencies ? '平均 ${_ghz(mhz)}' : _ghz(mhz),
+      },
+      child: SizedBox(
+        width: double.infinity,
+        child: _Grid(
+          columns: 6,
+          children: [for (final core in s.cores) _CoreTile(core)],
+        ),
       ),
     );
   }
@@ -591,6 +598,16 @@ class _CoreTile extends StatelessWidget {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final value = core.cpuPercent;
+    final mhz = core.mhz;
+    final small = text.bodySmall?.copyWith(
+      fontSize: 11,
+      color: Color.lerp(codexMuted, codexText, (value ?? 0) / 100),
+    );
+    final label = Text('C${core.id}', style: small);
+    final usage = Text(
+      value == null ? '—' : '${value.round()}%',
+      style: text.labelLarge?.copyWith(fontSize: mhz == null ? 13 : 12),
+    );
     final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
     return Container(
       height: (43 * scale).clamp(43.0, 60.0),
@@ -606,20 +623,18 @@ class _CoreTile extends StatelessWidget {
         children: [
           Expanded(
             flex: 11,
-            child: _Fit(
-              Text(
-                'C${core.id}',
-                style: text.bodySmall?.copyWith(fontSize: 11),
-              ),
-            ),
+            child: _Fit(mhz == null ? label : Text(_ghz(mhz), style: small)),
           ),
           Expanded(
             flex: 13,
             child: _Fit(
-              Text(
-                value == null ? '—' : '${value.round()}%',
-                style: text.labelLarge?.copyWith(fontSize: 13),
-              ),
+              mhz == null
+                  ? usage
+                  : Row(
+                      mainAxisSize: MainAxisSize.min,
+                      spacing: 3,
+                      children: [label, usage],
+                    ),
             ),
           ),
         ],

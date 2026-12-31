@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:codex_remote/src/ssh/server_status.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -127,7 +129,10 @@ void main() {
       previous: initial,
     );
     expect(next.cpuPercent, 40);
-    expect(next.cores, [(id: 0, cpuPercent: 0.0), (id: 7, cpuPercent: 80.0)]);
+    expect(next.cores, [
+      (id: 0, cpuPercent: 0.0, mhz: null),
+      (id: 7, cpuPercent: 80.0, mhz: null),
+    ]);
     expect(next.diskReadBytesPerSecond, 1024);
     expect(next.diskWriteBytesPerSecond, 2048);
     expect(next.downloadBytesPerSecond, 1);
@@ -145,14 +150,85 @@ void main() {
     expect(fallback.uploadBytesPerSecond, 100);
   });
 
-  test('uses smaller procfs script until the next slow refresh', () {
+  test('per-core readings follow sparse CPU ids and expire each sample', () {
+    final first = parseServerStatus(
+      _first
+          .replaceFirst('cpu0 500 300', 'cpu0 500 300 900.5')
+          .replaceFirst('cpu7 500 300', 'cpu7 500 300 3300')
+          .replaceFirst('details', 'details\nmhz 500'),
+    );
+    expect(first.cores.first.mhz, 900.5);
+    expect(first.cores.last.mhz, 3300);
+    expect(first.cpuMHz, 2100.25);
+    final next = parseServerStatus(
+      _next.replaceFirst(
+        'cpu0 600 400\ncpu7 600 320',
+        'cpu7 600 320 1800\ncpu0 600 400\ncpu8 5 2 NaN\ncpu9 5 2 0',
+      ),
+      previous: first,
+    );
+    expect(next.cores, [
+      (id: 7, cpuPercent: 80.0, mhz: 1800.0),
+      (id: 0, cpuPercent: 0.0, mhz: null),
+      (id: 8, cpuPercent: null, mhz: null),
+      (id: 9, cpuPercent: null, mhz: null),
+    ]);
+    expect(next.cpuMHz, 1800);
+    final missing = parseServerStatus(
+      _next.replaceFirst('111.125', '113.125'),
+      previous: next,
+    );
+    expect(missing.cpuMHz, isNull);
+    expect(missing.cores.every((core) => core.mhz == null), isTrue);
+  });
+
+  test(
+    'fast script falls back to sysfs kHz only for missing cores',
+    () {
+      final dir = Directory.systemTemp.createTempSync('core-frequency-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      void write(String path, String data) {
+        File('${dir.path}/$path')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(data);
+      }
+
+      write('uptime', '100 0\n');
+      write('loadavg', '0 0 0\n');
+      write(
+        'stat',
+        'cpu 100 0 0 20\ncpu0 40 0 0 5\ncpu7 10 0 0 5\ncpu8 50 0 0 10\n',
+      );
+      write('meminfo', '');
+      write('cpuinfo', 'processor : 7\ncpu MHz : 2480.5\nprocessor : 0\n');
+      write('cpu0/cpufreq/scaling_cur_freq', '1234000\n');
+      write('cpu7/cpufreq/scaling_cur_freq', '1000000\n');
+      final script = serverStatusScriptFor(
+        initial,
+        now: at,
+      ).replaceAll('/proc/', './').replaceAll('/sys/devices/system/cpu/', './');
+      final result = Process.runSync('sh', [
+        '-c',
+        script,
+      ], workingDirectory: dir.path);
+      expect(result.exitCode, 0);
+      final sample = parseServerStatus(result.stdout as String);
+      expect(sample.cores.map((core) => core.mhz), [1234, 2480.5, null]);
+      expect(sample.cpuMHz, 1857.25);
+    },
+    skip: !Platform.isLinux,
+  );
+
+  test('uses smaller live script until the next slow refresh', () {
     expect(serverStatusScriptFor(null), serverStatusScript);
     final small = serverStatusScriptFor(
       initial,
       now: at.add(const Duration(seconds: 14)),
     );
     expect(small, contains('/proc/stat'));
-    expect(small, isNot(contains('/sys')));
+    expect(small, contains('/proc/cpuinfo'));
+    expect(small, contains('cpufreq/scaling_cur_freq'));
+    expect(small, isNot(contains('/sys/class/')));
     expect(small, isNot(contains('ps -')));
     expect(small, isNot(contains('df -')));
     expect(small, isNot(contains('lsblk')));

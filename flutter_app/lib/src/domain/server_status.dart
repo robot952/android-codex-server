@@ -1,6 +1,6 @@
 import 'server_system.dart';
 
-typedef ServerCore = ({int id, double? cpuPercent});
+typedef ServerCore = ({int id, double? cpuPercent, double? mhz});
 
 typedef StorageCounts = ({int disks, int volumes, int mounted, int idle});
 
