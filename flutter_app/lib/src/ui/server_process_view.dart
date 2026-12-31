@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 
 import '../domain/server_process.dart';
 import 'server_status_charts.dart';
+import 'server_detail_app_bar.dart';
 import 'theme.dart';
 
 /// The process list only filters the last SSH snapshot. Typing, sorting and
@@ -174,71 +175,17 @@ class _ServerProcessViewState extends State<ServerProcessView> {
     final snapshot = widget.snapshot;
     final text = Theme.of(context).textTheme;
     return Scaffold(
-      appBar: AppBar(
-        leading: BackButton(onPressed: widget.onBack),
-        titleSpacing: 0,
-        title: Row(
-          children: [
-            Container(
-              padding: const EdgeInsets.all(6),
-              decoration: BoxDecoration(
-                color: codexBlue.withValues(alpha: .14),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: const Icon(
-                Icons.format_list_bulleted_rounded,
-                size: 18,
-                color: codexBlue,
-              ),
-            ),
-            const SizedBox(width: 9),
-            Expanded(
-              child: MediaQuery.withClampedTextScaling(
-                maxScaleFactor: 1.25,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text('进程', style: text.titleMedium),
-                    Text(
-                      widget.hostName,
-                      style: text.bodySmall,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ],
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          IconButton(
-            tooltip: '刷新进程',
-            onPressed: widget.loading ? null : widget.onRefresh,
-            icon: widget.loading
-                ? const SizedBox.square(
-                    dimension: 19,
-                    child: CircularProgressIndicator(strokeWidth: 2),
-                  )
-                : const Icon(Icons.refresh),
-          ),
-          PopupMenuButton<int>(
-            tooltip: '自动刷新',
-            icon: Icon(
-              Icons.more_vert,
-              color: widget.intervalSeconds > 0 ? codexGreen : null,
-            ),
-            onSelected: widget.onIntervalChanged,
-            itemBuilder: (_) => [
-              for (final seconds in [0, 3, 5, 10, 30])
-                CheckedPopupMenuItem(
-                  value: seconds,
-                  checked: widget.intervalSeconds == seconds,
-                  child: Text(seconds == 0 ? '手动刷新' : '每 $seconds 秒刷新'),
-                ),
-            ],
-          ),
-        ],
+      appBar: serverDetailAppBar(
+        context,
+        title: '进程',
+        icon: Icons.format_list_bulleted_rounded,
+        hostName: widget.hostName,
+        loading: widget.loading,
+        intervalSeconds: widget.intervalSeconds,
+        intervals: const [0, 3, 5, 10, 30],
+        onRefresh: widget.onRefresh,
+        onIntervalChanged: widget.onIntervalChanged,
+        onBack: widget.onBack,
       ),
       body: SafeArea(
         top: false,

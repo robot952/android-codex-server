@@ -141,6 +141,9 @@ Debug 日志已经有 Flutter/Android 实现，
 | flutter_app/lib/src/ui/server_status_share.dart | 预览、复制数值摘要、按用户操作分享 PNG | 当前运行 |
 | flutter_app/lib/src/ui/server_process_screen.dart、server_process_view.dart | 进程页生命周期、筛选、排序、详情和操作确认 | 当前运行 |
 | flutter_app/lib/src/domain/server_process.dart、flutter_app/lib/src/ssh/server_process.dart | 短期进程快照、Linux 采样和信号发送 | 当前运行 |
+| flutter_app/lib/src/ui/server_detail_screen.dart、server_detail_app_bar.dart | 详情子页共用的前台调度、连接校验和刷新选项 | 当前运行 |
+| flutter_app/lib/src/ui/server_storage_view.dart、server_system_view.dart | 存储、定时任务、服务、用户与组的只读列表和详情 | 当前运行 |
+| flutter_app/lib/src/domain/server_storage.dart、server_system.dart 和 flutter_app/lib/src/ssh/ 下的同名文件 | Linux 设备、任务、服务与本地账户的数据结构及采集 | 当前运行 |
 | flutter_app/lib/src/ui/server_screen.dart | 服务器列表、设置编辑、私钥导入、连接遮罩和外链 | 当前运行 |
 | flutter_app/lib/src/ui/thread_list_screen.dart | Codex/OpenCode/Claude Code lane 切换、搜索/刷新、真实会话列表、新建入口、运行状态、工作目录、Agent 配置、终端和文件管理入口 | 当前运行；三种 Agent 均由真实 adapter 驱动，配置入口按 capability 显示 |
 | flutter_app/lib/src/ui/agent_settings_dialog.dart | 服务器实际配置、草稿 URL/Key/代理模型获取与下拉选择、模型/effort、Codex 自定义 Provider 的 WebSocket/HTTPS 传输选择、带动画的真实测试、回显和保存确认 | 当前运行；Codex/OpenCode/Claude Code 后端均已接入 |
@@ -413,6 +416,20 @@ profile，随后每 10 秒刷新；会话列表只刷新当前 profile。进入 
 仅在页面内存保留最近五分钟、最多 151 次采样。列表与后台的基础采样不调用详情脚本。
 同一连接从子页面返回时可继续查看原曲线，跨暂停区间不计算速率。分享预览只取当前快照的时间
 和数值，用户点击后才复制文本或调用系统分享 PNG，省略主机名、地址、进程和设备名。
+
+CPU 核心固定每行六列，编号在上，瞬时占用在下。曲线上方横向标签直接显示最新值，选定设备后
+该指标的标签和曲线读取相同设备。磁盘占用默认选根挂载点，缺失时选择第一个可用挂载点。
+标签与图表使用已有快照，点击或横滑不发起请求。概览的完整采样附带存储和系统计数，以及首个
+失败服务的名称和可用退出码，快速采样沿用这些值。无权限或不支持时以缺失显示。
+
+文件系统下的“存储”和系统与硬件下的“定时任务”“服务”“用户与组”使用独立只读子页。
+与进程页共用 ServerDetailScreen，进入时暂停概览，只读取当前项目，默认手动刷新，可选
+10、30、60 秒自动刷新。弹层遮挡和后台暂停，过期连接的回包丢弃。完整列表不进入持久化或分享。
+存储使用 lsblk、mdstat 和系统已支持的 ZFS 信息，限时 12 秒、512 KiB，工具缺失时降级。
+维护仅显示工具、TRIM 定时器与容量提示，扩容候选不保证可直接扩容。
+系统类页面限时 10 秒、1 MiB、最多 4096 条。定时任务只展示当前 SSH 用户的 crontab 计划和
+短命令名，过滤参数和环境变量。服务范围是已加载的 systemd 服务，点击失败卡片预填服务名称。
+用户与组取本地账户及组成员关系，管理员按 UID 0 或 sudo、wheel 组估算，不读取 shadow。
 
 点击“进程”卡片进入独立路由，概览暂停采集。仅在进程页读取完整列表，默认手动刷新，可选每次
 请求完成后隔 3、5、10 或 30 秒刷新。弹窗、切后台、退出和断连时停止调度。按名称、命令、
@@ -3805,6 +3822,12 @@ request，不能只把全局 timeout 调到很大而留下 pending 请求。
 - `1.8.239+371` 增加进程列表、详情、搜索、排序、定时刷新及信号确认。采集与操作边界见 7.4 节。
 - 概览支持四图对照、CPU 和内存构成、Swap、单盘和网卡曲线、挂载点读写、TCP 状态、温度探头、
   GPU 显存与状态卡分享。测试覆盖计数器差分、设备切换、断连与过期确认、前后台调度、窄屏和分享内容。
+
+### 17.116 服务器状态实时读数与可点击的资源入口（2026-12-31）
+
+- `1.8.240+372` 将 CPU 核心改成六列双行卡片，图表标签显示实时读数，百分比刻度随数据范围调整。
+- 新增存储、定时任务、服务、用户与组四个入口，采集边界见 7.4 节。回归覆盖窄屏六列布局、
+  非选中标签更新、计数与完整数据分离、切页暂停刷新、失败服务定位、筛选和受限主机。
 
 ## 18. 文档维护规则
 

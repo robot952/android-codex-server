@@ -1,9 +1,12 @@
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/app/codex_remote_app.dart';
 import 'package:codex_remote/src/domain/models.dart';
+import 'package:codex_remote/src/domain/server_system.dart';
 import 'package:codex_remote/src/persistence/profile_store.dart';
 import 'package:codex_remote/src/ssh/server_connection_manager.dart';
 import 'package:codex_remote/src/ssh/server_process.dart';
+import 'package:codex_remote/src/ssh/server_storage.dart';
+import 'package:codex_remote/src/ssh/server_system.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
 import 'package:codex_remote/src/ui/server_status_screen.dart';
 import 'package:codex_remote/src/ui/thread_list_screen.dart';
@@ -50,6 +53,7 @@ class _StatusClient extends Fake
     implements RemoteServerClient, RemoteServerScriptClient {
   int requests = 0;
   int processReads = 0;
+  final inventories = <String>[];
   final signals = <String>[];
   @override
   Future<String> runShellScript(
@@ -57,6 +61,22 @@ class _StatusClient extends Fake
     Duration? timeout,
     int? maxOutputBytes,
   }) async {
+    if (script == serverStorageScript) {
+      inventories.add('存储');
+      return 'CODEX_STORAGE\nBLOCKS\n{"blockdevices":[{"name":"sda","type":"disk","size":1024}]}\nRAID\nZFS\nTOOLS\nEND_STORAGE\n';
+    }
+    for (final kind in ServerSystemKind.values) {
+      if (script != serverSystemScript(kind)) continue;
+      inventories.add(kind.name);
+      final row = switch (kind) {
+        ServerSystemKind.jobs => 'job\t1\t1\t0 2 * * *\tdaily-task',
+        ServerSystemKind.services =>
+          'service\tdemo.service\tloaded\tfailed\tfailed\t1\nservice\tother.service\tloaded\tactive\trunning\t-',
+        ServerSystemKind.accounts =>
+          'user\ttest-user\t1000\t1000\t/home/demo\t/bin/sh\t1\t0\ngroup\tusers\t1000\ttest-user',
+      };
+      return 'CODEX_SYSTEM ${kind.name}\n$row\nEND_SYSTEM\n';
+    }
     if (script == serverProcessScript) {
       processReads++;
       return 'PROCS 900 0 0 0\n'
@@ -76,6 +96,8 @@ MemTotal: 8000000
 MemAvailable: 6000000
 net enx12345 2300 1300
 details
+system 1 1 1 1 2 demo.service 1 1 0 0 1
+storage 1 4 3 0
 host fixture
 os Ubuntu
 ps 23 18.5 0.5 dart
@@ -174,6 +196,111 @@ void main() {
       controller.showList(connected: false);
       await tester.pump();
       expect(tester.widget<IconButton>(button).onPressed, isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'storage, jobs, services and accounts are independent foreground routes',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(390, 900);
+      addTearDown(tester.view.reset);
+      final (_, client) = await _openList(tester);
+      await tester.tap(button);
+      await tester.pumpAndSettle();
+      expect(client.inventories, isEmpty);
+      final pages = [
+        ('存储', '存储', '物理磁盘'),
+        ('定时任务', 'jobs', 'daily-task'),
+        ('服务', 'services', 'other.service'),
+        ('失败单元', 'services', 'demo.service'),
+        ('用户与组', 'accounts', 'test-user'),
+      ];
+      final expected = <String>[];
+      for (final (title, source, detail) in pages) {
+        final link = find.byKey(
+          ValueKey(
+            title == '失败单元'
+                ? 'status-failed-service'
+                : 'server-status-link-$title',
+          ),
+        );
+        await tester.scrollUntilVisible(
+          link,
+          240,
+          scrollable: find
+              .descendant(
+                of: find.byType(ListView),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.pumpAndSettle();
+        expect(client.inventories, expected);
+        await tester.tap(link);
+        await tester.pumpAndSettle();
+        expected.add(source);
+        expect(client.inventories, expected);
+        expect(find.text(detail), findsWidgets);
+        if (title == '失败单元') {
+          expect(find.text('other.service'), findsNothing);
+          expect(
+            tester
+                .widget<TextField>(
+                  find.byKey(const ValueKey('server-system-search')),
+                )
+                .controller!
+                .text,
+            'demo.service',
+          );
+        }
+        final count = client.requests;
+        await tester.pump(const Duration(seconds: 16));
+        expect(client.requests, count);
+        expect(client.inventories, expected);
+        expect(client.processReads, 0);
+        if (title == '存储') {
+          await tester.tap(find.byTooltip('自动刷新'));
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('每 10 秒刷新'));
+          await tester.pumpAndSettle();
+          await tester.pump(const Duration(seconds: 10));
+          await tester.pumpAndSettle();
+          expected.add(source);
+          expect(client.inventories, expected);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.paused,
+          );
+          await tester.pump(const Duration(minutes: 1));
+          expect(client.inventories, expected);
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.hidden,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.inactive,
+          );
+          tester.binding.handleAppLifecycleStateChanged(
+            AppLifecycleState.resumed,
+          );
+          await tester.pumpAndSettle();
+          expected.add(source);
+          expect(client.inventories, expected);
+        }
+        await tester.binding.handlePopRoute();
+        await tester.pumpAndSettle();
+        expect(client.requests, greaterThan(count));
+      }
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 60));
+      expect(client.inventories, expected);
       expect(tester.takeException(), isNull);
     },
   );

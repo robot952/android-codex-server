@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../domain/server_status.dart';
+import '../domain/server_system.dart';
 import 'server_status_charts.dart';
 import 'theme.dart';
 
@@ -11,50 +12,21 @@ Iterable<Widget> serverStatusSections(
   BuildContext context,
   ServerStatus s, {
   required VoidCallback onProcesses,
+  VoidCallback? onStorage,
+  void Function(ServerSystemKind kind, String? filter)? onSystem,
+  Duration? elapsed,
 }) sync* {
   final text = Theme.of(context).textTheme;
   if (s.cores.isNotEmpty) {
     yield _Section(
       'CPU 核心',
-      caption: [
-        '${s.cores.length} 个逻辑核心',
-        if (s.cpuMHz != null) '${(s.cpuMHz! / 1000).toStringAsFixed(2)} GHz',
-      ].join(' · '),
+      titleSuffix: '(${s.cores.length}t)',
+      caption: s.cpuMHz == null
+          ? null
+          : '${(s.cpuMHz! / 1000).toStringAsFixed(2)} GHz',
       child: _Grid(
-        minWidth: 72,
-        children: [
-          for (final core in s.cores)
-            DecoratedBox(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(9),
-                color: Color.alphaBlend(
-                  codexBlue.withValues(alpha: (core.cpuPercent ?? 0) * .005),
-                  codexRaised,
-                ),
-              ),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(5, 10, 5, 10),
-                child: _Fit(
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        'C${core.id}',
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        core.cpuPercent == null
-                            ? '—'
-                            : '${core.cpuPercent!.round()}%',
-                        style: Theme.of(context).textTheme.labelMedium,
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-        ],
+        columns: 6,
+        children: [for (final core in s.cores) _CoreTile(core)],
       ),
     );
   }
@@ -73,7 +45,8 @@ Iterable<Widget> serverStatusSections(
         : _ProcessTable(s.processes),
   );
 
-  if (s.fileSystems.isNotEmpty || s.disks.isNotEmpty) {
+  if (s.fileSystems.isNotEmpty || s.disks.isNotEmpty || onStorage != null) {
+    final counts = s.storageCounts;
     yield _Section(
       '文件系统',
       caption: [
@@ -104,6 +77,21 @@ Iterable<Widget> serverStatusSections(
                 },
               ),
           ],
+          if (onStorage != null)
+            _DetailLink(
+              title: '存储',
+              icon: Icons.dns_outlined,
+              color: codexBlue,
+              badge: counts == null
+                  ? (s.disks.isEmpty ? '查看详情' : '${s.disks.length} 块磁盘')
+                  : '${counts.disks} 块磁盘 · ${counts.volumes} 卷',
+              caption: counts == null
+                  ? (s.fileSystems.isEmpty
+                        ? null
+                        : '${s.fileSystems.length} 个挂载点')
+                  : '${counts.mounted} 已挂载 · ${counts.idle} 空闲',
+              onTap: onStorage,
+            ),
         ],
       ),
     );
@@ -261,6 +249,7 @@ Iterable<Widget> serverStatusSections(
       ].join(' · '),
     if (up != null)
       '运行时间': '${up.inDays} 天 ${up.inHours % 24} 时 ${up.inMinutes % 60} 分',
+    if (elapsed != null) 'SSH 采样': '${elapsed.inMilliseconds} ms',
     if (s.load1 != null)
       '负载 (1/5/15 分钟)': [
         s.load1,
@@ -277,16 +266,158 @@ Iterable<Widget> serverStatusSections(
         s.disks.fold<int>(0, (n, d) => n + d.sizeBytes!),
       ),
   };
-  if (hardware.isNotEmpty) {
-    yield _Section('系统与硬件', child: _Facts(hardware));
+  if (hardware.isNotEmpty || onSystem != null) {
+    final counts = s.systemSummary;
+    yield _Section(
+      '系统与硬件',
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (hardware.isNotEmpty) ...[
+            _Facts(hardware),
+            const SizedBox(height: 14),
+          ],
+          if (onSystem != null) ...[
+            const Divider(height: 1, color: codexRaised),
+            _DetailLink(
+              title: '定时任务',
+              icon: Icons.schedule,
+              color: const Color(0xff65cfc6),
+              badge: '${counts.jobsEnabled ?? '—'} 已启用',
+              caption: '${counts.jobsTotal ?? '—'} 总计',
+              onTap: () => onSystem(ServerSystemKind.jobs, null),
+            ),
+            const Divider(height: 1, color: codexRaised),
+            _DetailLink(
+              title: '服务',
+              icon: Icons.settings_applications_outlined,
+              color: const Color(0xffbd99ff),
+              badge: '${counts.servicesFailed ?? '—'} 失败',
+              badgeColor: (counts.servicesFailed ?? 0) > 0 ? codexRed : null,
+              caption:
+                  '${counts.servicesRunning ?? '—'} 运行中 · ${counts.servicesTotal ?? '—'} 总计',
+              onTap: () => onSystem(ServerSystemKind.services, null),
+            ),
+            if (counts.failedUnit case final unit?)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 10),
+                child: Material(
+                  color: codexRed.withValues(alpha: .09),
+                  borderRadius: BorderRadius.circular(12),
+                  child: ListTile(
+                    key: const ValueKey('status-failed-service'),
+                    onTap: () => onSystem(ServerSystemKind.services, unit),
+                    contentPadding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 4,
+                    ),
+                    leading: const Icon(Icons.error_outline, color: codexRed),
+                    title: Text(
+                      '失败单元',
+                      style: text.labelMedium?.copyWith(color: codexRed),
+                    ),
+                    subtitle: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(unit, style: text.bodyMedium),
+                        if (counts.failedExitCode case final exit?)
+                          Text(
+                            '已退出，状态码 $exit',
+                            style: text.bodySmall?.copyWith(color: codexRed),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            const Divider(height: 1, color: codexRaised),
+            _DetailLink(
+              title: '用户与组',
+              icon: Icons.people_alt_outlined,
+              color: codexBlue,
+              badge: '${counts.admins ?? '—'} 管理员',
+              badgeColor: counts.admins == null ? null : codexAmber,
+              caption:
+                  '${counts.regular ?? '—'} 普通 · ${counts.system ?? '—'} 系统 · ${counts.groups ?? '—'} 组',
+              onTap: () => onSystem(ServerSystemKind.accounts, null),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _DetailLink extends StatelessWidget {
+  const _DetailLink({
+    required this.title,
+    required this.icon,
+    required this.color,
+    required this.badge,
+    this.badgeColor,
+    this.caption,
+    required this.onTap,
+  });
+
+  final String title, badge;
+  final String? caption;
+  final IconData icon;
+  final Color color;
+  final Color? badgeColor;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return InkWell(
+      key: ValueKey('server-status-link-$title'),
+      borderRadius: BorderRadius.circular(10),
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Row(
+          spacing: 7,
+          children: [
+            Container(
+              padding: const EdgeInsets.all(6),
+              decoration: BoxDecoration(
+                color: color.withValues(alpha: .14),
+                borderRadius: BorderRadius.circular(9),
+              ),
+              child: Icon(icon, size: 17, color: color),
+            ),
+            Expanded(
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  Text(title, style: text.titleSmall),
+                  _Badge(badge, color: badgeColor ?? color),
+                  if (caption != null) Text(caption!, style: text.bodySmall),
+                ],
+              ),
+            ),
+            const Icon(Icons.chevron_right, color: codexMuted, size: 18),
+          ],
+        ),
+      ),
+    );
   }
 }
 
 class _Section extends StatelessWidget {
-  _Section(this.title, {required this.child, this.caption, this.onTap})
-    : super(key: ValueKey(title));
+  _Section(
+    this.title, {
+    required this.child,
+    this.titleSuffix,
+    this.caption,
+    this.onTap,
+  }) : super(key: ValueKey(title));
 
   final String title;
+  final String? titleSuffix;
   final String? caption;
   final Widget child;
   final VoidCallback? onTap;
@@ -303,7 +434,15 @@ class _Section extends StatelessWidget {
       spacing: 8,
       runSpacing: 2,
       children: [
-        Text(title, style: theme.textTheme.titleMedium),
+        Wrap(
+          spacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(title, style: theme.textTheme.titleMedium),
+            if (titleSuffix != null)
+              Text(titleSuffix!, style: theme.textTheme.bodySmall),
+          ],
+        ),
         if (caption?.isNotEmpty == true)
           Text(caption!, style: theme.textTheme.bodySmall),
       ],
@@ -443,19 +582,70 @@ class _Usage extends StatelessWidget {
   );
 }
 
-class _Grid extends StatelessWidget {
-  const _Grid({required this.minWidth, required this.children});
+class _CoreTile extends StatelessWidget {
+  const _CoreTile(this.core);
 
-  final double minWidth;
+  final ServerCore core;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final value = core.cpuPercent;
+    final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
+    return Container(
+      height: (43 * scale).clamp(43.0, 60.0),
+      padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 5),
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(7),
+        color: Color.alphaBlend(
+          codexBlue.withValues(alpha: (value ?? 0) * .005),
+          codexRaised,
+        ),
+      ),
+      child: Column(
+        children: [
+          Expanded(
+            flex: 11,
+            child: _Fit(
+              Text(
+                'C${core.id}',
+                style: text.bodySmall?.copyWith(fontSize: 11),
+              ),
+            ),
+          ),
+          Expanded(
+            flex: 13,
+            child: _Fit(
+              Text(
+                value == null ? '—' : '${value.round()}%',
+                style: text.labelLarge?.copyWith(fontSize: 13),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _Grid extends StatelessWidget {
+  const _Grid({this.minWidth, this.columns, required this.children})
+    : assert((minWidth == null) != (columns == null));
+
+  final double? minWidth;
+  final int? columns;
   final List<Widget> children;
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final scale = MediaQuery.textScalerOf(context).scale(12) / 12;
-      final count = ((constraints.maxWidth + 6) / (minWidth * scale + 6))
-          .floor()
-          .clamp(1, children.length);
+      final count =
+          columns ??
+          ((constraints.maxWidth + 6) / (minWidth! * scale + 6)).floor().clamp(
+            1,
+            children.length,
+          );
       final width = (constraints.maxWidth - 6 * (count - 1)) / count;
       return Wrap(
         spacing: 6,

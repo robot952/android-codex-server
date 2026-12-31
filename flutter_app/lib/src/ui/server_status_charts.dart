@@ -41,6 +41,19 @@ enum _Metric {
   Color color(BuildContext context) =>
       Color(Theme.of(context).brightness == Brightness.dark ? dark : light);
 
+  String get label => switch (this) {
+    storage => '磁盘',
+    network => '网络',
+    _ => name,
+  };
+
+  String? resolveDevice(ServerStatus s, String? selected) {
+    final available = devices(s);
+    if (selected != null && available.contains(selected)) return selected;
+    if (this != storage) return null;
+    return available.contains('/') ? '/' : available.firstOrNull;
+  }
+
   static double? _sum(int? a, int? b) =>
       a == null || b == null ? null : (a + b).toDouble();
 
@@ -144,11 +157,38 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
   int _minutes = 5;
   bool _matrix = false;
   final _devices = <_Metric, String?>{};
+  final _anchors = {for (final metric in _Metric.values) metric: GlobalKey()};
 
-  void _focus(_Metric metric) => setState(() {
-    _matrix = false;
-    _metric = metric;
-  });
+  void _focus(_Metric metric) {
+    setState(() {
+      _matrix = false;
+      _metric = metric;
+    });
+    // The top cards and comparison view can select a chip outside the viewport.
+    // Reveal it horizontally without moving the page or re-centering on samples.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final anchor = _anchors[metric]?.currentContext;
+      if (!mounted || anchor == null || metric != _metric) return;
+      final scroll = Scrollable.of(anchor, axis: Axis.horizontal);
+      final box = anchor.findRenderObject() as RenderBox;
+      final left = box
+          .localToGlobal(
+            Offset.zero,
+            ancestor: scroll.context.findRenderObject(),
+          )
+          .dx;
+      if (left >= 0 &&
+          left + box.size.width <= scroll.position.viewportDimension) {
+        return;
+      }
+      scroll.position.ensureVisible(
+        box,
+        alignment: .5,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
+  }
 
   // Preserve the selected chart while the user scrolls down to the hardware cards.
   @override
@@ -161,10 +201,10 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
     final metrics = [
       _Metric.cpu,
       _Metric.memory,
-      _Metric.disk,
-      _Metric.network,
       if (latest?.swapPercent != null) _Metric.swap,
       if (latest?.fileSystems.isNotEmpty ?? false) _Metric.storage,
+      _Metric.disk,
+      _Metric.network,
       if (latest?.load1 != null) _Metric.load,
       if (latest?.temperatures.isNotEmpty ?? false) _Metric.temperature,
       if (latest?.gpus.isNotEmpty ?? false) _Metric.gpu,
@@ -173,12 +213,19 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
     final devices = latest == null
         ? <String>{}
         : _metric.devices(latest).toSet();
-    final device = devices.contains(_devices[_metric])
-        ? _devices[_metric]
-        : _metric == _Metric.storage
-        ? (devices.contains('/') ? '/' : devices.firstOrNull)
-        : null;
-    final series = {for (final m in metrics.take(4)) m: <_Sample>[]};
+    final device = latest == null
+        ? null
+        : _metric.resolveDevice(latest, _devices[_metric]);
+    // The summary and matrix always compare the same four host-wide totals.
+    final series = {
+      for (final m in const [
+        _Metric.cpu,
+        _Metric.memory,
+        _Metric.disk,
+        _Metric.network,
+      ])
+        m: <_Sample>[],
+    };
     final samples = <_Sample>[];
     for (final s in widget.history) {
       final age =
@@ -200,6 +247,40 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
     final mean = values.isEmpty
         ? null
         : values.reduce((a, b) => a + b) / values.length;
+
+    Widget metricChip(_Metric m) {
+      final target = latest == null
+          ? null
+          : m.resolveDevice(latest, _devices[m]);
+      final reading = latest == null ? null : m.value(latest, target);
+      final active = !_matrix && _metric == m;
+      final accent = m.color(context);
+      return Tooltip(
+        key: _anchors[m],
+        message: target == null ? m.title : '${m.title} · $target',
+        child: ChoiceChip(
+          key: ValueKey('status-metric-${m.name}'),
+          label: Text('${m.label} ${m.format(reading)}'),
+          selected: active,
+          showCheckmark: false,
+          labelStyle: text.labelMedium?.copyWith(
+            fontFeatures: const [FontFeature.tabularFigures()],
+            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+            color: active ? accent : scheme.onSurface,
+          ),
+          shape: const StadiumBorder(),
+          padding: EdgeInsets.zero,
+          labelPadding: const EdgeInsets.symmetric(horizontal: 9),
+          backgroundColor: scheme.onSurface.withValues(alpha: .055),
+          selectedColor: accent.withValues(alpha: .14),
+          side: BorderSide(
+            color: active ? accent.withValues(alpha: .6) : Colors.transparent,
+          ),
+          visualDensity: VisualDensity.compact,
+          onSelected: (_) => _focus(m),
+        ),
+      );
+    }
 
     // Keep both cards aligned when a long number or unit has to scale down.
     Widget line(String value, TextStyle? style) {
@@ -327,6 +408,14 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
                     ),
                   ],
                 ),
+                SingleChildScrollView(
+                  key: const ValueKey('status-metric-strip'),
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    spacing: 6,
+                    children: [for (final m in metrics) metricChip(m)],
+                  ),
+                ),
                 if (_matrix)
                   _Comparison(
                     series: series,
@@ -334,37 +423,6 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
                     onSelect: _focus,
                   )
                 else ...[
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      spacing: 6,
-                      children: [
-                        for (final metric in metrics)
-                          ChoiceChip(
-                            key: ValueKey('status-metric-${metric.name}'),
-                            label: Text(switch (metric) {
-                              _Metric.memory => 'RAM',
-                              _Metric.disk => '磁盘',
-                              _Metric.network => '网络',
-                              _ => metric.name,
-                            }),
-                            selected: _metric == metric,
-                            showCheckmark: false,
-                            labelStyle: text.labelMedium?.copyWith(
-                              color: _metric == metric
-                                  ? metric.color(context)
-                                  : scheme.onSurfaceVariant,
-                            ),
-                            selectedColor: metric
-                                .color(context)
-                                .withValues(alpha: .14),
-                            side: BorderSide.none,
-                            visualDensity: VisualDensity.compact,
-                            onSelected: (_) => _focus(metric),
-                          ),
-                      ],
-                    ),
-                  ),
                   if (devices.isNotEmpty)
                     Align(
                       alignment: Alignment.centerLeft,
@@ -397,17 +455,12 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
                         ),
                       ),
                     ),
-                  Wrap(
-                    spacing: 16,
-                    children: [
-                      Text('平均 ${_metric.format(mean)}', style: text.bodySmall),
-                      Text('峰值 ${_metric.format(peak)}', style: text.bodySmall),
-                      if (latest != null)
-                        Text(
-                          '当前 ${_metric.format(samples.lastOrNull?.value)}',
-                          style: text.bodySmall,
-                        ),
-                    ],
+                  _Readout(
+                    metric: _metric,
+                    latest: latest,
+                    current: samples.lastOrNull?.value,
+                    mean: mean,
+                    peak: peak,
                   ),
                   if (peak == null)
                     SizedBox(
@@ -449,6 +502,79 @@ extension on _Metric {
     _Metric.temperature => '最高温度',
     _ => '',
   };
+}
+
+class _Readout extends StatelessWidget {
+  const _Readout({
+    required this.metric,
+    required this.latest,
+    required this.current,
+    required this.mean,
+    required this.peak,
+  });
+
+  final _Metric metric;
+  final ServerStatus? latest;
+  final double? current, mean, peak;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    final s = latest;
+    final memory = metric == _Metric.memory;
+    final total = memory ? s?.memoryTotalBytes : s?.swapTotalBytes;
+    String share(int bytes) => '${(bytes * 100 / total!).toStringAsFixed(1)}%';
+    final value = metric.format(current);
+    return Row(
+      children: [
+        Flexible(
+          child: Semantics(
+            label: '当前 $value',
+            excludeSemantics: true,
+            child: _FitText(
+              value,
+              text.headlineSmall?.copyWith(
+                fontSize: 29,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          flex: 2,
+          child: Wrap(
+            spacing: 12,
+            runSpacing: 2,
+            children: [
+              if ((memory || metric == _Metric.swap) &&
+                  total != null &&
+                  total > 0) ...[
+                Text('共 ${formatStatusBytes(total)}', style: text.bodySmall),
+                if (memory && s?.memoryFreeBytes != null)
+                  Text(
+                    '空闲 ${share(s!.memoryFreeBytes!)}',
+                    style: text.bodySmall,
+                  ),
+                if (memory && s?.memoryAvailableBytes != null)
+                  Text(
+                    '可用 ${share(s!.memoryAvailableBytes!)}',
+                    style: text.bodySmall,
+                  ),
+                if (!memory && s?.swapCachedBytes != null)
+                  Text(
+                    '缓存 ${share(s!.swapCachedBytes!)}',
+                    style: text.bodySmall,
+                  ),
+              ],
+              Text('平均 ${metric.format(mean)}', style: text.bodySmall),
+              Text('峰值 ${metric.format(peak)}', style: text.bodySmall),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _Comparison extends StatelessWidget {
@@ -655,10 +781,35 @@ class _Plot extends StatefulWidget {
 class _PlotState extends State<_Plot> {
   double? _fraction;
 
+  // Percentage ticks have a resolution of 0.1. Keep four distinct intervals
+  // even for a flat Swap series and zoom in on small memory fluctuations.
+  ({double low, double high}) get _range {
+    switch (widget.metric) {
+      case _Metric.cpu ||
+          _Metric.memory ||
+          _Metric.swap ||
+          _Metric.storage ||
+          _Metric.gpu:
+        final min = widget.samples
+            .map((p) => p.value)
+            .nonNulls
+            .reduce(math.min);
+        final lower = (min * 10).floor();
+        final upper = (widget.peak * 10).ceil();
+        final span = math.max(4, ((upper - lower) / 4).ceil() * 4);
+        final start = ((lower + upper - span) ~/ 2).clamp(0, 1000 - span);
+        return (low: start / 10, high: (start + span) / 10);
+      default:
+        return (low: 0, high: widget.peak);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final style = Theme.of(context).textTheme.bodySmall;
     final seconds = widget.seconds;
+    final range = _range;
+    final steps = range.high > 0 ? 4 : 0;
     return Column(
       children: [
         SizedBox(
@@ -672,16 +823,23 @@ class _PlotState extends State<_Plot> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (widget.peak > 0) ...[
-                      _FitText(widget.metric.format(widget.peak), style),
-                      _FitText(widget.metric.format(widget.peak / 2), style),
-                    ] else
-                      const Spacer(),
-                    _FitText('0', style),
+                    if (steps == 0) const Spacer(),
+                    for (var i = steps; i >= 0; i--)
+                      _FitText(
+                        widget.metric.format(
+                          range.low + (range.high - range.low) * i / 4,
+                        ),
+                        style,
+                      ),
                   ],
                 ),
               ),
-              Expanded(child: LayoutBuilder(builder: _interactivePlot)),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, box) =>
+                      _interactivePlot(context, box, range),
+                ),
+              ),
             ],
           ),
         ),
@@ -699,7 +857,11 @@ class _PlotState extends State<_Plot> {
     );
   }
 
-  Widget _interactivePlot(BuildContext context, BoxConstraints constraints) {
+  Widget _interactivePlot(
+    BuildContext context,
+    BoxConstraints constraints,
+    ({double low, double high}) range,
+  ) {
     final scheme = Theme.of(context).colorScheme;
     final color = widget.metric.color(context);
     final style = Theme.of(context).textTheme.bodySmall;
@@ -737,6 +899,7 @@ class _PlotState extends State<_Plot> {
                 seconds,
                 color,
                 grid: Theme.of(context).dividerColor,
+                range: range,
               ),
             ),
           ),
@@ -772,11 +935,12 @@ class _PlotState extends State<_Plot> {
 }
 
 class _Line extends CustomPainter {
-  _Line(this.points, this.seconds, this.color, {this.grid});
+  _Line(this.points, this.seconds, this.color, {this.grid, this.range});
   final List<_Sample> points;
   final int seconds;
   final Color color;
   final Color? grid;
+  final ({double low, double high})? range;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -784,13 +948,16 @@ class _Line extends CustomPainter {
     final bottom = size.height - pad;
     if (grid != null) {
       final guide = Paint()..color = grid!;
-      for (final y in [pad, size.height / 2, bottom]) {
+      final ticks = range == null ? 2 : 4;
+      for (var i = 0; i <= ticks; i++) {
+        final y = pad + (bottom - pad) * i / ticks;
         canvas.drawLine(Offset(0, y), Offset(size.width, y), guide);
       }
     }
     final values = points.map((p) => p.value).nonNulls;
     if (values.isEmpty) return;
-    final peak = values.reduce(math.max);
+    final low = range?.low ?? 0;
+    final peak = range?.high ?? values.reduce(math.max);
     final stroke = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
@@ -826,7 +993,9 @@ class _Line extends CustomPainter {
       if (value == null || (lastAge != null && lastAge! - p.age > 15)) finish();
       if (value == null) continue;
       final x = (1 - p.age / seconds) * size.width;
-      final y = peak == 0 ? bottom : bottom - value / peak * (bottom - pad);
+      final y = peak == low
+          ? bottom
+          : bottom - (value - low) / (peak - low) * (bottom - pad);
       if (lastAge == null) {
         firstX = x;
         path.moveTo(x, y);
@@ -843,6 +1012,7 @@ class _Line extends CustomPainter {
   bool shouldRepaint(_Line oldDelegate) =>
       points != oldDelegate.points ||
       seconds != oldDelegate.seconds ||
+      range != oldDelegate.range ||
       color != oldDelegate.color ||
       grid != oldDelegate.grid;
 }

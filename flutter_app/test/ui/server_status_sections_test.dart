@@ -1,4 +1,5 @@
 import 'package:codex_remote/src/domain/server_status.dart';
+import 'package:codex_remote/src/domain/server_system.dart';
 import 'package:codex_remote/src/ui/server_status_sections.dart';
 import 'package:codex_remote/src/ui/theme.dart';
 import 'package:flutter/material.dart';
@@ -76,6 +77,8 @@ void main() {
                     context,
                     status,
                     onProcesses: onProcesses ?? () {},
+                    onStorage: () {},
+                    onSystem: (_, _) {},
                   ).toList(),
                 ),
               ),
@@ -86,6 +89,131 @@ void main() {
     );
     await tester.pumpAndSettle();
   }
+
+  testWidgets('CPU grid always has six columns with labels above usage', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    for (final (width, scale, count) in [
+      (320.0, 2.0, 16),
+      (360.0, 1.0, 16),
+      (390.0, 1.0, 32),
+      (600.0, 1.5, 32),
+    ]) {
+      tester.view.physicalSize = Size(width, 800);
+      await show(
+        tester,
+        ServerStatus(
+          sampledAt: at,
+          cpuMHz: 1480,
+          cores: [
+            for (var i = 0; i < count; i++)
+              (
+                id: i,
+                cpuPercent: i == 0
+                    ? null
+                    : i == 1
+                    ? 100.0
+                    : 0.0,
+              ),
+          ],
+        ),
+        scale: scale,
+      );
+      expect(tester.takeException(), isNull);
+      final title = tester.getRect(find.text('CPU 核心'));
+      final threads = tester.getRect(find.text('(${count}t)'));
+      final frequency = tester.getRect(find.text('1.48 GHz'));
+      if (scale == 1) {
+        expect(threads.left - title.right, closeTo(6, .01));
+        expect(frequency.left, greaterThan(threads.right));
+      }
+      final labels = [
+        for (var i = 0; i < count; i++) tester.getCenter(find.text('C$i')),
+      ];
+      for (var i = 0; i < count; i++) {
+        expect(labels[i].dx, closeTo(labels[i % 6].dx, .01));
+        expect(labels[i].dy, closeTo(labels[(i ~/ 6) * 6].dy, .01));
+        if (i % 6 != 0) {
+          expect(labels[i].dx, greaterThan(labels[i - 1].dx));
+        } else if (i > 0) {
+          expect(labels[i].dy, greaterThan(labels[i - 1].dy));
+        }
+      }
+      for (final (index, value) in [(0, '—'), (1, '100%')]) {
+        final usage = tester.getCenter(find.text(value));
+        expect(usage.dx, closeTo(labels[index].dx, .01));
+        expect(usage.dy, greaterThan(labels[index].dy));
+        expect(usage.dy, lessThan(labels[index + 6].dy));
+      }
+    }
+    await tester.tap(find.text('CPU 核心'));
+    await tester.pumpAndSettle();
+    expect(find.text('C0'), findsNothing);
+    await tester.tap(find.text('CPU 核心'));
+    await tester.pumpAndSettle();
+    expect(find.text('C31'), findsOneWidget);
+  });
+
+  testWidgets(
+    'unreadable metadata still allows opening each page and failures expire',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 790);
+      addTearDown(tester.view.reset);
+      const bad = 'example-network-wait-until-online.service';
+      await show(
+        tester,
+        ServerStatus(
+          sampledAt: at,
+          storageCounts: (disks: 1, volumes: 4, mounted: 3, idle: 0),
+          systemSummary: const ServerSystemSummary(
+            jobsEnabled: 0,
+            jobsTotal: 0,
+            servicesFailed: 1,
+            servicesRunning: 123,
+            servicesTotal: 300,
+            failedUnit: bad,
+            failedExitCode: 1,
+            admins: 2,
+            regular: 1,
+            system: 64,
+            groups: 70,
+          ),
+        ),
+        scale: 2,
+      );
+      for (final label in [
+        '1 块磁盘 · 4 卷',
+        '3 已挂载 · 0 空闲',
+        '0 已启用',
+        '1 失败',
+        '123 运行中 · 300 总计',
+        bad,
+        '已退出，状态码 1',
+        '2 管理员',
+        '1 普通 · 64 系统 · 70 组',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await show(tester, ServerStatus(sampledAt: at), scale: 2);
+      expect(find.text(bad), findsNothing);
+      for (final label in [
+        '存储',
+        '定时任务',
+        '服务',
+        '用户与组',
+        '— 已启用',
+        '— 失败',
+        '— 管理员',
+      ]) {
+        expect(find.text(label), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'heading and preview open processes even with a missing ps summary',

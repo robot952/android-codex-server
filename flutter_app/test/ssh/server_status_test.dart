@@ -19,6 +19,8 @@ default eth0
 net eth0 9007199254740992 1500
 net tap0 1000 1000
 details
+system 1 2 1 123 300 demo.service 1 2 1 64 70
+storage 1 4 3 0
 os Example Linux
 kernel 6.8
 arch x86_64
@@ -92,6 +94,32 @@ void main() {
     ));
   });
 
+  test('slow payload carries counts but child page data stays on demand', () {
+    expect(initial.storageCounts, (disks: 1, volumes: 4, mounted: 3, idle: 0));
+    expect(initial.systemSummary.jobsEnabled, 1);
+    expect(initial.systemSummary.failedUnit, 'demo.service');
+    expect(initial.systemSummary.failedExitCode, 1);
+    expect(initial.systemSummary.groups, 70);
+    final cached = parseServerStatus(_next, previous: initial);
+    expect(cached.storageCounts, initial.storageCounts);
+    expect(cached.systemSummary, same(initial.systemSummary));
+    final reset = parseServerStatus(
+      _next.replaceFirst(
+        'CODEX_STATUS_END',
+        'details\nstorage 1 1 3 0\nsystem - - 0 1 1 - - - - - -\nCODEX_STATUS_END',
+      ),
+      previous: cached,
+    );
+    expect(reset.storageCounts, isNull);
+    expect(reset.systemSummary.failedUnit, isNull);
+    expect(reset.systemSummary.servicesFailed, 0);
+    expect(reset.systemSummary.jobsEnabled, isNull);
+    expect(serverStatusScript, contains('status_service_counts'));
+    expect(serverStatusScript, isNot(contains('CODEX_STORAGE')));
+    expect(serverStatusScript, isNot(contains('CODEX_SYSTEM')));
+    expect(serverStatusScript, isNot(contains('zpool list')));
+  });
+
   test('uses remote uptime, disk sectors and the default interface', () {
     final next = parseServerStatus(
       _next.replaceAll('\n', '\r\n'),
@@ -128,6 +156,9 @@ void main() {
     expect(small, isNot(contains('ps -')));
     expect(small, isNot(contains('df -')));
     expect(small, isNot(contains('lsblk')));
+    expect(small, isNot(contains('systemctl')));
+    expect(small, isNot(contains('crontab')));
+    expect(small, isNot(contains('/etc/passwd')));
     expect(small, isNot(contains('ip -o')));
     expect(small, isNot(contains('/proc/net/tcp')));
     expect(small.length, lessThan(1024));

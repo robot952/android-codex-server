@@ -103,6 +103,74 @@ void main() {
     },
   );
 
+  testWidgets('live chips show the latest data without selecting each chart', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(390, 960);
+    addTearDown(tester.view.reset);
+    ServerStatus point(int sec) => ServerStatus(
+      sampledAt: now.add(Duration(seconds: sec)),
+      cpuPercent: sec == 0 ? null : .3,
+      memoryUsedBytes: sec == 0 ? 100 : 133,
+      memoryTotalBytes: 1000,
+      memoryAvailableBytes: 867,
+      memoryFreeBytes: 551,
+      swapUsedBytes: 0,
+      swapTotalBytes: 8 << 30,
+      swapCachedBytes: 0,
+      fileSystems: const [
+        (mount: '/test', type: 'ext4', totalBytes: 1000, usedBytes: 101),
+      ],
+      diskReadBytesPerSecond: 1024,
+      diskWriteBytesPerSecond: 1024,
+      downloadBytesPerSecond: 100,
+      uploadBytesPerSecond: 10,
+      load1: 1.25,
+      temperatures: const [(name: 'CPU', celsius: 40.2)],
+      gpus: const [(name: 'card0', busyPercent: 2, memoryPercent: 13)],
+    );
+    await show(tester, [point(0)]);
+    expect(find.text('CPU —'), findsOneWidget);
+    expect(find.text('内存 10.0%'), findsOneWidget);
+    await show(tester, [point(0), point(2)]);
+    for (final label in [
+      'CPU 0.3%',
+      '内存 13.3%',
+      'Swap 0.0%',
+      '磁盘 10.1%',
+      '磁盘读写 2.0 KB/s',
+      '网络 110 B/s',
+      '负载 1.25',
+      '温度 40.2 °C',
+      'GPU 2.0%',
+    ]) {
+      expect(
+        find.descendant(
+          of: find.byType(ChoiceChip),
+          matching: find.text(label),
+        ),
+        findsOneWidget,
+      );
+    }
+    expect(find.text('CPU 使用率'), findsOneWidget);
+    await tester.tap(find.text('内存 13.3%'));
+    await tester.pumpAndSettle();
+    expect(find.text('空闲 55.1%'), findsOneWidget);
+    expect(find.text('可用 86.7%'), findsOneWidget);
+    final swap = find.text('Swap 0.0%');
+    await tester.ensureVisible(swap);
+    await tester.tap(swap);
+    await tester.pumpAndSettle();
+    expect(find.text('交换空间使用率'), findsOneWidget);
+    expect(find.text('0.4%'), findsOneWidget);
+    expect(find.text('缓存 0.0%'), findsOneWidget);
+    await tester.tap(find.text('网络速率'));
+    await tester.pumpAndSettle();
+    expect(find.text('网络 110 B/s').hitTestable(), findsOneWidget);
+    expect(find.text('网络总速率'), findsOneWidget);
+  });
+
   testWidgets('reads actual samples along a horizontal drag', (tester) async {
     await show(tester, [
       ServerStatus(
@@ -183,9 +251,10 @@ void main() {
       await tester.tap(find.text('内存'));
       await tester.pumpAndSettle();
       expect(find.text('可回收 512 B'), findsOneWidget);
-      await tester.tap(find.text('Swap'));
+      await tester.ensureVisible(find.text('Swap 25.0%'));
+      await tester.tap(find.text('Swap 25.0%'));
       await tester.pumpAndSettle();
-      expect(find.text('当前 25.0%'), findsOneWidget);
+      expect(find.bySemanticsLabel('当前 25.0%'), findsOneWidget);
       expect(find.text('缓存 100 B'), findsOneWidget);
       await tester.tap(find.byTooltip('对比四项指标'));
       await tester.pumpAndSettle();
@@ -196,12 +265,13 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.text('eth1'));
       await tester.pumpAndSettle();
-      expect(find.text('当前 600 B/s'), findsOneWidget);
-      await tester.ensureVisible(find.text('温度'));
+      expect(find.text('网络 600 B/s'), findsOneWidget);
+      await tester.ensureVisible(find.text('温度 42.0 °C'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('温度'));
+      await tester.tap(find.text('温度 42.0 °C'));
       await tester.pumpAndSettle();
-      expect(find.text('当前 42.0 °C'), findsOneWidget);
+      expect(find.bySemanticsLabel('当前 42.0 °C'), findsOneWidget);
+      expect(find.text('网络 600 B/s'), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

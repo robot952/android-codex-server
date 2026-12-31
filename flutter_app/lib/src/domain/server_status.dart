@@ -1,4 +1,8 @@
+import 'server_system.dart';
+
 typedef ServerCore = ({int id, double? cpuPercent});
+
+typedef StorageCounts = ({int disks, int volumes, int mounted, int idle});
 
 /// Percent CPU per logical core, averaged over the lifetime of the process (ps).
 typedef ServerProcess = ({
@@ -64,6 +68,8 @@ class ServerStatus {
     this.physicalCoreCount,
     this.processCount,
     this.runningProcessCount,
+    this.storageCounts,
+    this.systemSummary = const ServerSystemSummary(),
     this.load1,
     this.load5,
     this.load15,
@@ -113,6 +119,8 @@ class ServerStatus {
   final double? cpuUserPercent, cpuSystemPercent, cpuIoWaitPercent;
   final double? cpuIdlePercent, cpuOtherPercent, cpuMHz;
   final int? processCount, runningProcessCount, physicalCoreCount;
+  final StorageCounts? storageCounts;
+  final ServerSystemSummary systemSummary;
   final int? memoryTotalBytes, memoryUsedBytes, swapTotalBytes, swapUsedBytes;
   final int? memoryAvailableBytes, memoryFreeBytes, memoryCachedBytes;
   final int? memoryBuffersBytes, swapFreeBytes, swapCachedBytes;

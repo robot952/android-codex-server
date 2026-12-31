@@ -1,4 +1,6 @@
 import '../domain/server_status.dart';
+import '../domain/server_system.dart';
+import 'server_system.dart';
 
 // A single non-interactive Linux sample. The fast path reads only procfs
 // counters and gauges. Device-mapper, partitions and loop devices
@@ -40,8 +42,20 @@ ps -eo pid=,pcpu=,pmem=,state=,comm= --sort=-pcpu | awk '
   $4=="R" {r++}
   NR<=5 {pid=$1;c=$2;m=$3;$1=$2=$3=$4="";print "ps",pid,c,m,substr($0,5)}
   END {if(NR)print "procs",NR,r+0}'
-lsblk -dnbr -o KNAME,SIZE,TRAN,MODEL | awk '
-  $1!~/^(loop|ram|zram|sr|fd)/ && ++n<=64 {print "drive",substr($0,1,124)}'
+lsblk -nbr -e 1,7,11 -o KNAME,TYPE,SIZE,TRAN,PKNAME,FSTYPE,MOUNTPOINT,RO,MODEL | awk -F"[ ]" '
+  NF>=8 && $1!~/^(loop|ram|zram|sr|fd)/ && $2!="rom" {
+    if($5!="") parent[$5]=1
+    if(seen[$1]++) next
+    if($2=="disk"){
+      if(++d<=64) print "drive",$1,$3,$4,substr($9,1,100)
+    }else v++
+    if($7~/^\//) m++
+    if(($2=="disk" || $2=="part") && $3>0 && $6=="" && $7=="" && $8=="0") empty[$1]=1
+  }
+  END {
+    for (i in empty) if(!parent[i]) idle++
+    if (d+v>0) print "storage",d+0,v+0,m+0,idle+0
+  }'
 df -lPTk | awk 'NR>1 && $2!~/^(tmpfs|devtmpfs|squashfs|efivarfs|ramfs)$/ &&
   $3>0 && length($0)<480 && ++n<=24' |
 while read -r dev fs total used avail percent mount; do
@@ -86,7 +100,7 @@ echo CODEX_STATUS_END
 } 2>/dev/null
 ''';
 
-const serverStatusScript = '$_live$_details$_end';
+const serverStatusScript = '$_live$_details$serverSystemSummaryScript$_end';
 
 String serverStatusScriptFor(ServerStatus? previous, {DateTime? now}) {
   final at = previous?.detailsAt;
@@ -172,6 +186,8 @@ ServerStatus parseServerStatus(
   final networks = <String>[];
   final disks = <String>[];
   var diskCount = 0;
+  StorageCounts? storage;
+  var summary = const ServerSystemSummary();
   final controls = RegExp(r'[\x00-\x1f\x7f]');
   final cpuKey = RegExp(r'^cpu[0-9]{0,6}$');
   var details = false;
@@ -183,6 +199,25 @@ ServerStatus parseServerStatus(
     switch (row) {
       case ['details']:
         details = true;
+      case ['system', ...]:
+        summary = parseServerSystemSummary(line);
+      case ['storage', final d, final v, final m, final i]:
+        final disks = _integer(d), volumes = _integer(v);
+        final mounted = _integer(m), idle = _integer(i);
+        if (disks != null &&
+            volumes != null &&
+            mounted != null &&
+            idle != null &&
+            disks <= 65536 &&
+            volumes <= 65536 &&
+            mounted + idle <= disks + volumes) {
+          storage = (
+            disks: disks,
+            volumes: volumes,
+            mounted: mounted,
+            idle: idle,
+          );
+        }
       case ['load', final a, final b, final c]:
         fields.addAll({'load1': a, 'load5': b, 'load15': c});
       case ['tcp', final a, final b, final c]:
@@ -511,6 +546,8 @@ ServerStatus parseServerStatus(
     cpuModel: cached?.cpuModel ?? fields['model'],
     processes: cached?.processes ?? processes,
     processCount: processCount,
+    storageCounts: cached?.storageCounts ?? storage,
+    systemSummary: cached?.systemSummary ?? summary,
     runningProcessCount:
         running != null && processCount != null && running <= processCount
         ? running

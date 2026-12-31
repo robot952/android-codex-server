@@ -5,10 +5,17 @@ import '../app/app_controller.dart';
 import '../app/server_status_monitor.dart';
 import '../domain/models.dart';
 import '../domain/server_status.dart';
+import '../domain/server_storage.dart';
+import '../domain/server_system.dart';
+import '../ssh/server_storage.dart';
+import '../ssh/server_system.dart';
+import 'server_detail_screen.dart';
 import 'server_process_screen.dart';
 import 'server_status_charts.dart';
 import 'server_status_sections.dart';
 import 'server_status_share.dart';
+import 'server_storage_view.dart';
+import 'server_system_view.dart';
 import 'theme.dart';
 
 class ServerStatusScreen extends ConsumerWidget {
@@ -112,6 +119,59 @@ class _StatusViewState extends ConsumerState<_StatusView>
 
   Future<void> _refresh() => _monitor.refresh(full: true);
 
+  void _open(Widget screen) {
+    if (!widget.visible || ModalRoute.of(context)?.isCurrent != true) return;
+    Navigator.of(context).push<void>(MaterialPageRoute(builder: (_) => screen));
+  }
+
+  void _openStorage() {
+    final profile = widget.profile;
+    _open(
+      ServerDetailScreen<ServerStorageSnapshot>(
+        profile: profile,
+        title: '存储',
+        read: (lease, _) => readServerStorage(lease),
+        builder: (context, page) => ServerStorageView(
+          hostName: profile.name,
+          snapshot: page.snapshot,
+          loading: page.loading,
+          error: page.error,
+          intervalSeconds: page.intervalSeconds,
+          onIntervalChanged: page.setInterval,
+          onRefresh: page.refresh,
+          onBack: () => Navigator.pop(context),
+        ),
+      ),
+    );
+  }
+
+  void _openSystem(ServerSystemKind kind, String? filter) {
+    final profile = widget.profile;
+    _open(
+      ServerDetailScreen<ServerSystemSnapshot>(
+        profile: profile,
+        title: switch (kind) {
+          ServerSystemKind.jobs => '定时任务',
+          ServerSystemKind.services => '服务',
+          ServerSystemKind.accounts => '用户与组',
+        },
+        read: (lease, _) => readServerSystem(lease, kind),
+        builder: (context, page) => ServerSystemView(
+          kind: kind,
+          hostName: profile.name,
+          initialFilter: filter,
+          snapshot: page.snapshot,
+          loading: page.loading,
+          error: page.error,
+          intervalSeconds: page.intervalSeconds,
+          onIntervalChanged: page.setInterval,
+          onRefresh: page.refresh,
+          onBack: () => Navigator.pop(context),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -178,19 +238,11 @@ class _StatusViewState extends ConsumerState<_StatusView>
                     ...serverStatusSections(
                       context,
                       status,
-                      onProcesses: () {
-                        if (!widget.visible ||
-                            ModalRoute.of(context)?.isCurrent != true) {
-                          return;
-                        }
-                        final profile = widget.profile;
-                        Navigator.of(context).push<void>(
-                          MaterialPageRoute(
-                            builder: (_) =>
-                                ServerProcessScreen(profile: profile),
-                          ),
-                        );
-                      },
+                      elapsed: error == null ? _monitor.elapsed : null,
+                      onProcesses: () =>
+                          _open(ServerProcessScreen(profile: widget.profile)),
+                      onStorage: _openStorage,
+                      onSystem: _openSystem,
                     ),
                   ],
                 ],
