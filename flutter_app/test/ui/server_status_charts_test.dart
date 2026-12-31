@@ -138,6 +138,74 @@ void main() {
     expect(find.text('7 秒前 · 18.0%'), findsNothing);
   });
 
+  testWidgets(
+    'extra metrics, breakdowns, matrix and selected interface use available samples',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(420, 1000);
+      addTearDown(tester.view.reset);
+      await show(tester, [
+        ServerStatus(
+          sampledAt: now,
+          cpuPercent: 10,
+          cpuUserPercent: 7,
+          cpuSystemPercent: 3,
+          cpuIdlePercent: 90,
+          memoryTotalBytes: 2048,
+          memoryUsedBytes: 1024,
+          memoryAvailableBytes: 1024,
+          memoryFreeBytes: 512,
+          swapUsedBytes: 256,
+          swapTotalBytes: 1024,
+          swapFreeBytes: 768,
+          swapCachedBytes: 100,
+          defaultInterface: 'eth0',
+          interfaces: const [
+            (
+              name: 'eth0',
+              downloadBytesPerSecond: 25,
+              uploadBytesPerSecond: 10,
+              receivedBytes: 55,
+              sentBytes: 66,
+            ),
+            (
+              name: 'eth1',
+              downloadBytesPerSecond: 500,
+              uploadBytesPerSecond: 100,
+              receivedBytes: 500,
+              sentBytes: 100,
+            ),
+          ],
+          temperatures: const [(name: 'probe', celsius: 42)],
+        ),
+      ]);
+      expect(find.text('用户 7.0%'), findsOneWidget);
+      await tester.tap(find.text('内存'));
+      await tester.pumpAndSettle();
+      expect(find.text('可回收 512 B'), findsOneWidget);
+      await tester.tap(find.text('Swap'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前 25.0%'), findsOneWidget);
+      expect(find.text('缓存 100 B'), findsOneWidget);
+      await tester.tap(find.byTooltip('对比四项指标'));
+      await tester.pumpAndSettle();
+      expect(find.text('指标对比'), findsOneWidget);
+      await tester.tap(find.text('网络速率').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('选择设备'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('eth1'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前 600 B/s'), findsOneWidget);
+      await tester.ensureVisible(find.text('温度'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('温度'));
+      await tester.pumpAndSettle();
+      expect(find.text('当前 42.0 °C'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('handles large text in narrow screens and both themes', (
     tester,
   ) async {

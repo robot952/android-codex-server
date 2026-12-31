@@ -27,6 +27,9 @@ class ServerStatusMonitor extends ChangeNotifier {
   bool _active = false;
   bool _busy = false;
   ServerConnectionLease? _lease;
+  bool _resetCounters = true;
+  Duration? _elapsed;
+  Duration? get elapsed => _elapsed;
   List<ServerStatus> _history = const [];
   String? _error;
 
@@ -39,7 +42,7 @@ class ServerStatusMonitor extends ChangeNotifier {
     _epoch++;
     _timer?.cancel();
     // Never derive a rate from counters spanning an invisible interval.
-    _lease = null;
+    _resetCounters = true;
     if (active) unawaited(refresh());
   }
 
@@ -51,11 +54,13 @@ class ServerStatusMonitor extends ChangeNotifier {
     try {
       final lease = _connections.connectedLease(_profile);
       if (lease == null) throw StateError('未连接');
-      final previous = _lease == lease ? _history.lastOrNull : null;
+      final last = _lease == lease ? _history.lastOrNull : null;
+      final previous = _resetCounters ? null : last;
       final run = switch (lease.client) {
         RemoteServerScriptClient client => client.runShellScript,
         final client => client.run,
       };
+      final watch = Stopwatch()..start();
       final output = await run(
         full
             ? serverStatusScript
@@ -75,7 +80,7 @@ class ServerStatusMonitor extends ChangeNotifier {
       final oldest = current.sampledAt.subtract(_window);
       // Keep a hard limit even if the phone's wall clock changes.
       _history = [
-        if (previous != null && current.uptime! >= previous.uptime!)
+        if (last != null && current.uptime! >= last.uptime!)
           for (final item in _history.skip(
             _history.length > 150 ? _history.length - 150 : 0,
           ))
@@ -85,6 +90,8 @@ class ServerStatusMonitor extends ChangeNotifier {
         current,
       ];
       _lease = lease;
+      _resetCounters = false;
+      _elapsed = watch.elapsed;
       _error = null;
     } on FormatException {
       if (epoch == _epoch) _error = '未读到有效的 Linux 状态，请检查服务器系统和读取权限。';

@@ -3,6 +3,7 @@ import 'package:codex_remote/src/app/codex_remote_app.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/persistence/profile_store.dart';
 import 'package:codex_remote/src/ssh/server_connection_manager.dart';
+import 'package:codex_remote/src/ssh/server_process.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
 import 'package:codex_remote/src/ui/server_status_screen.dart';
 import 'package:codex_remote/src/ui/thread_list_screen.dart';
@@ -48,12 +49,24 @@ class _Controller extends AppController {
 class _StatusClient extends Fake
     implements RemoteServerClient, RemoteServerScriptClient {
   int requests = 0;
+  int processReads = 0;
+  final signals = <String>[];
   @override
   Future<String> runShellScript(
     String script, {
     Duration? timeout,
     int? maxOutputBytes,
   }) async {
+    if (script == serverProcessScript) {
+      processReads++;
+      return 'PROCS 900 0 0 0\n'
+          '23\t1\tdemo\t1\t2\t3\t4\t?\tS\t0\t1\t00:01\t00:02\t245\t0\t0\t0\tdart\tdart test\n'
+          'END_PROCS\n';
+    }
+    if (script.startsWith('set -- ')) {
+      signals.add(script.split('\n').first);
+      return 'SENT\n';
+    }
     requests++;
     return '''CODEX_STATUS
 up ${900 + requests * 2}
@@ -77,9 +90,10 @@ CODEX_STATUS_END''';
 
 class _Connections extends ServerConnectionManager {
   final host = _StatusClient();
+  int generation = 1;
   @override
   ServerConnectionLease? connectedLease(ServerProfile profile) =>
-      profile.id == _profile.id ? (client: host, generation: 1) : null;
+      profile.id == _profile.id ? (client: host, generation: generation) : null;
 
   @override
   bool isLeaseCurrent(ServerProfile profile, ServerConnectionLease lease) =>
@@ -164,6 +178,45 @@ void main() {
     },
   );
 
+  testWidgets('confirmation cannot send signals to a new SSH lease', (
+    tester,
+  ) async {
+    final (_, client) = await _openList(tester);
+    await tester.tap(button);
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('进程'),
+      250,
+      scrollable: find
+          .descendant(
+            of: find.byType(ListView),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('进程'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('进程操作 23'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('强制终止 (SIGKILL)'));
+    await tester.pumpAndSettle();
+    final container = ProviderScope.containerOf(
+      tester.element(find.byType(AlertDialog)),
+      listen: false,
+    );
+    (container.read(serverConnectionManagerProvider) as _Connections)
+        .generation++;
+    await tester.tap(find.byKey(const ValueKey('process-confirm-signal')));
+    await tester.pumpAndSettle();
+    expect(client.signals, isEmpty);
+    expect(find.textContaining('连接或进程状态已变化'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  });
+
   testWidgets('narrow details scroll, fold and return to the same list', (
     tester,
   ) async {
@@ -182,9 +235,51 @@ void main() {
           .first,
     );
     await tester.pumpAndSettle();
+    expect(client.processReads, 0);
     await tester.tap(find.text('进程'));
     await tester.pumpAndSettle();
-    expect(find.text('dart'), findsNothing);
+    expect(find.text('dart (23)'), findsOneWidget);
+    final detailReads = client.requests;
+    await tester.pump(const Duration(seconds: 10));
+    expect(client.requests, detailReads);
+    expect(client.processReads, 1);
+    await tester.tap(find.byTooltip('进程操作 23'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('停止 (SIGTERM)'));
+    await tester.pumpAndSettle();
+    expect(client.signals, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('process-confirm-signal')));
+    await tester.pumpAndSettle();
+    expect(client.signals, ['set -- 23 245 TERM']);
+    expect(client.processReads, 2);
+    await tester.tap(find.byTooltip('自动刷新'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.ancestor(
+        of: find.text('每 3 秒刷新'),
+        matching: find.byType(CheckedPopupMenuItem<int>),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(client.processReads, 3);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    await tester.pump(const Duration(seconds: 30));
+    expect(client.processReads, 3);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpAndSettle();
+    expect(client.processReads, 4);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(client.requests, greaterThan(detailReads));
+    await tester.pump(const Duration(seconds: 6));
+    expect(client.processReads, 4);
+    await tester.pumpAndSettle();
     await tester.scrollUntilVisible(
       find.text('系统与硬件'),
       250,

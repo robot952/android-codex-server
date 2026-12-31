@@ -25,6 +25,29 @@ typedef ServerNetworkInterface = ({
 
 typedef ServerTemperature = ({String name, double celsius});
 typedef ServerGpu = ({String name, double? busyPercent, double? memoryPercent});
+typedef ServerGpuDetails = ({
+  int? memoryUsedBytes,
+  int? memoryTotalBytes,
+  String? driver,
+});
+
+typedef ServerDisk = ({
+  String name,
+  String? bus,
+  String? model,
+  int? sizeBytes,
+  int readBytes,
+  int writeBytes,
+  int? readBytesPerSecond,
+  int? writeBytesPerSecond,
+});
+
+typedef ServerMount = ({
+  String device,
+  int? availableBytes,
+  int? readBytesPerSecond,
+  int? writeBytesPerSecond,
+});
 
 /// One page-local snapshot. Rates need two samples from the same SSH host.
 class ServerStatus {
@@ -32,11 +55,26 @@ class ServerStatus {
     required this.sampledAt,
     this.detailsAt,
     this.cpuPercent,
+    this.cpuUserPercent,
+    this.cpuSystemPercent,
+    this.cpuIoWaitPercent,
+    this.cpuIdlePercent,
+    this.cpuOtherPercent,
+    this.cpuMHz,
+    this.physicalCoreCount,
+    this.processCount,
+    this.runningProcessCount,
     this.load1,
     this.load5,
     this.load15,
     this.memoryTotalBytes,
     this.memoryUsedBytes,
+    this.memoryAvailableBytes,
+    this.memoryFreeBytes,
+    this.memoryCachedBytes,
+    this.memoryBuffersBytes,
+    this.swapFreeBytes,
+    this.swapCachedBytes,
     this.swapTotalBytes,
     this.swapUsedBytes,
     this.diskReadBytesPerSecond,
@@ -46,6 +84,14 @@ class ServerStatus {
     this.tcpEstablished,
     this.tcpListening,
     this.tcpTimeWait,
+    this.socketCount,
+    this.tcpFailures,
+    this.defaultInterface,
+    this.tcpStates = const {},
+    this.interfaceAddresses = const {},
+    this.disks = const [],
+    this.mounts = const {},
+    this.gpuDetails = const {},
     this.os,
     this.kernel,
     this.architecture,
@@ -64,10 +110,22 @@ class ServerStatus {
   final DateTime sampledAt;
   final DateTime? detailsAt;
   final double? cpuPercent, load1, load5, load15;
+  final double? cpuUserPercent, cpuSystemPercent, cpuIoWaitPercent;
+  final double? cpuIdlePercent, cpuOtherPercent, cpuMHz;
+  final int? processCount, runningProcessCount, physicalCoreCount;
   final int? memoryTotalBytes, memoryUsedBytes, swapTotalBytes, swapUsedBytes;
+  final int? memoryAvailableBytes, memoryFreeBytes, memoryCachedBytes;
+  final int? memoryBuffersBytes, swapFreeBytes, swapCachedBytes;
   final int? diskReadBytesPerSecond, diskWriteBytesPerSecond;
   final int? downloadBytesPerSecond, uploadBytesPerSecond;
   final int? tcpEstablished, tcpListening, tcpTimeWait;
+  final int? socketCount, tcpFailures;
+  final String? defaultInterface;
+  final Map<String, int> tcpStates;
+  final Map<String, String> interfaceAddresses;
+  final List<ServerDisk> disks;
+  final Map<String, ServerMount> mounts;
+  final Map<String, ServerGpuDetails> gpuDetails;
   final String? os, kernel, architecture, cpuModel, hostname;
   final Duration? uptime;
   final List<ServerCore> cores;

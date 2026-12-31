@@ -127,6 +127,9 @@ void main() {
     expect(small, isNot(contains('/sys')));
     expect(small, isNot(contains('ps -')));
     expect(small, isNot(contains('df -')));
+    expect(small, isNot(contains('lsblk')));
+    expect(small, isNot(contains('ip -o')));
+    expect(small, isNot(contains('/proc/net/tcp')));
     expect(small.length, lessThan(1024));
     expect(
       serverStatusScriptFor(initial, now: at.add(const Duration(seconds: 15))),
@@ -146,6 +149,146 @@ void main() {
     expect(refresh.processes, isEmpty);
     expect(refresh.temperatures, isEmpty);
   });
+
+  test(
+    'breaks CPU time into non-overlapping shares, reads memory and swap',
+    () {
+      final start = parseServerStatus(
+        _first.replaceFirst(
+          'cpu 1000 600',
+          'cpu 1000 600\nticks 200 140 560 40\nmhz 2512.5\ncores 4',
+        ),
+      );
+      expect(start.cpuUserPercent, isNull);
+      final next = parseServerStatus(
+        _next.replaceFirst('cpu 1200 720', '''
+cpu 1200 720
+ticks 250 160 656 64
+MemFree: 120
+Cached: 405
+Buffers: 10
+SwapTotal: 512
+SwapFree: 256
+SwapCached: 31'''),
+        previous: start,
+      );
+      expect(next.cpuUserPercent, 25);
+      expect(next.cpuSystemPercent, 10);
+      expect(next.cpuIdlePercent, 48);
+      expect(next.cpuIoWaitPercent, 12);
+      expect(next.cpuOtherPercent, 5);
+      expect(next.cpuPercent, 40);
+      expect(next.cpuMHz, 2512.5);
+      expect(next.physicalCoreCount, 4);
+      expect(next.memoryAvailableBytes, 512 * 1024);
+      expect(next.memoryFreeBytes, 120 * 1024);
+      expect(next.memoryBuffersBytes, 10 * 1024);
+      expect(next.memoryCachedBytes, 405 * 1024);
+      expect(next.swapCachedBytes, 31 * 1024);
+      expect(next.swapFreeBytes, 256 * 1024);
+      final invalid = parseServerStatus(
+        _next.replaceFirst('cpu 1200 720', 'cpu 1200 720\nticks 210 150 0 0'),
+        previous: start,
+      );
+      expect(invalid.cpuUserPercent, isNull);
+      expect(invalid.cpuPercent, 40);
+    },
+  );
+
+  test(
+    'counts each physical disk once and retains metadata for live mount I/O',
+    () {
+      final start = parseServerStatus(
+        _first.replaceFirst('details', r'''
+disk nvme0n1p1 50 10
+disk dm-0 20 0
+details
+drive nvme0n1 10000000000 nvme Fast\x20SSD
+drive sda 12000000000  Some\x20Drive
+mount /dev/nvme0n1p1 ext4 1000 350 600 /boot
+mount /dev/dm-0 ext4 5000 500 4250 /root path'''),
+      );
+      expect(start.disks, hasLength(2));
+      expect(start.disks.last.readBytesPerSecond, isNull);
+      expect(start.mounts['/boot']?.readBytesPerSecond, isNull);
+      final next = parseServerStatus(
+        _next.replaceFirst('CODEX_STATUS_END', '''
+disk nvme0n1p1 53 14
+disk dm-0 22 1
+CODEX_STATUS_END'''),
+        previous: start,
+      );
+      expect(next.diskReadBytesPerSecond, 1024);
+      expect(next.diskWriteBytesPerSecond, 2048);
+      expect(next.disks.first.name, 'sda');
+      expect(next.disks.first.readBytesPerSecond, 1024);
+      expect(next.disks.first.readBytes, 104 * 512);
+      expect(next.disks.first.bus, isNull);
+      expect(next.disks.first.model, 'Some Drive');
+      expect(next.disks.last.name, 'nvme0n1');
+      expect(next.disks.last.model, 'Fast SSD');
+      expect(next.disks.last.bus, 'NVME');
+      expect(next.disks.last.sizeBytes, 10000000000);
+      expect(next.disks.last.writeBytes, 22 * 512);
+      expect(next.disks.last.writeBytesPerSecond, 512);
+      expect(next.mounts['/boot'], (
+        device: '/dev/nvme0n1p1',
+        availableBytes: 600 * 1024,
+        readBytesPerSecond: 768,
+        writeBytesPerSecond: 1024,
+      ));
+      expect(next.mounts['/root path']?.readBytesPerSecond, 512);
+      expect(next.mounts['/root path']?.writeBytesPerSecond, 256);
+    },
+  );
+
+  test(
+    'process, TCP, addresses and graphics details only persist until refresh',
+    () {
+      final first = parseServerStatus(
+        _first.replaceFirst('CODEX_STATUS_END', '''
+driver card0 amdgpu
+procs 250 2
+ip eth0 192.0.2.1/24
+ip eth0 2001:db8::1/64
+ip tap0 malformed
+sockets 420
+state 01 7
+state 0A 8
+state 02 5
+state FF 6
+state 03 -3
+failed 88
+CODEX_STATUS_END'''),
+      );
+      final next = parseServerStatus(_next, previous: first);
+      expect(next.processCount, 250);
+      expect(next.runningProcessCount, 2);
+      expect(next.tcpStates, {'ESTAB': 7, 'LISTEN': 8, 'SYN_SENT': 5});
+      expect(next.tcpFailures, 88);
+      expect(next.socketCount, 420);
+      expect(next.defaultInterface, 'eth0');
+      expect(next.interfaceAddresses, {'eth0': '192.0.2.1/24, 2001:db8::1/64'});
+      expect(next.gpuDetails['card0'], (
+        memoryUsedBytes: 64,
+        memoryTotalBytes: 256,
+        driver: 'amdgpu',
+      ));
+      final fresh = parseServerStatus(
+        _next.replaceFirst(
+          'CODEX_STATUS_END',
+          'details\nprocs 2 3\nCODEX_STATUS_END',
+        ),
+        previous: first,
+      );
+      expect(fresh.tcpStates, isEmpty);
+      expect(fresh.tcpFailures, isNull);
+      expect(fresh.socketCount, isNull);
+      expect(fresh.gpuDetails, isEmpty);
+      expect(fresh.runningProcessCount, isNull);
+      expect(fresh.interfaceAddresses, isEmpty);
+    },
+  );
 
   test('reboot, hotplug and counter rollback never fabricate spikes', () {
     final reboot = parseServerStatus(

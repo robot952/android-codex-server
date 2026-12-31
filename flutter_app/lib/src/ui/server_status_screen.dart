@@ -5,8 +5,10 @@ import '../app/app_controller.dart';
 import '../app/server_status_monitor.dart';
 import '../domain/models.dart';
 import '../domain/server_status.dart';
+import 'server_process_screen.dart';
 import 'server_status_charts.dart';
 import 'server_status_sections.dart';
+import 'server_status_share.dart';
 import 'theme.dart';
 
 class ServerStatusScreen extends ConsumerWidget {
@@ -121,6 +123,16 @@ class _StatusViewState extends ConsumerState<_StatusView>
           overflow: TextOverflow.ellipsis,
         ),
         actions: [
+          ListenableBuilder(
+            listenable: _monitor,
+            builder: (context, _) => IconButton(
+              tooltip: '分享状态卡片',
+              onPressed: _monitor.history.isEmpty
+                  ? null
+                  : () => showServerStatusShare(context, _monitor.history),
+              icon: const Icon(Icons.ios_share_outlined),
+            ),
+          ),
           IconButton(
             tooltip: '刷新服务器状态',
             onPressed: widget.connected ? _refresh : null,
@@ -157,9 +169,29 @@ class _StatusViewState extends ConsumerState<_StatusView>
                       ),
                     ),
                   if (status != null) ...[
-                    _Header(status: status, stale: error != null),
+                    _Header(
+                      status: status,
+                      stale: error != null,
+                      elapsed: _monitor.elapsed,
+                    ),
                     ServerStatusCharts(history: _monitor.history),
-                    ...serverStatusSections(context, status),
+                    ...serverStatusSections(
+                      context,
+                      status,
+                      onProcesses: () {
+                        if (!widget.visible ||
+                            ModalRoute.of(context)?.isCurrent != true) {
+                          return;
+                        }
+                        final profile = widget.profile;
+                        Navigator.of(context).push<void>(
+                          MaterialPageRoute(
+                            builder: (_) =>
+                                ServerProcessScreen(profile: profile),
+                          ),
+                        );
+                      },
+                    ),
                   ],
                 ],
               ),
@@ -172,10 +204,15 @@ class _StatusViewState extends ConsumerState<_StatusView>
 }
 
 class _Header extends StatelessWidget {
-  const _Header({required this.status, required this.stale});
+  const _Header({
+    required this.status,
+    required this.stale,
+    required this.elapsed,
+  });
 
   final ServerStatus status;
   final bool stale;
+  final Duration? elapsed;
 
   @override
   Widget build(BuildContext context) {
@@ -208,6 +245,11 @@ class _Header extends StatelessWidget {
               ),
             ],
           ),
+          if (elapsed != null && !stale)
+            Text(
+              '采样 ${elapsed!.inMilliseconds} ms',
+              style: Theme.of(context).textTheme.bodySmall,
+            ),
           if (status.os != null)
             Text(status.os!, style: Theme.of(context).textTheme.bodySmall),
           if (up != null)

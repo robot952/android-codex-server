@@ -138,6 +138,9 @@ Debug 日志已经有 Flutter/Android 实现，
 | flutter_app/lib/src/ssh/server_status.dart、flutter_app/lib/src/domain/server_status.dart | 详情页专用 Linux 采样、计数器差分和快照 | 当前运行 |
 | flutter_app/lib/src/app/server_status_monitor.dart | 详情页可见时调度单路采样、检查 SSH 连接、维护最近五分钟曲线 | 当前运行 |
 | flutter_app/lib/src/ui/server_status_screen.dart、server_status_charts.dart、server_status_sections.dart | 状态详情入口、实时曲线和可折叠的资源明细 | 当前运行 |
+| flutter_app/lib/src/ui/server_status_share.dart | 预览、复制数值摘要、按用户操作分享 PNG | 当前运行 |
+| flutter_app/lib/src/ui/server_process_screen.dart、server_process_view.dart | 进程页生命周期、筛选、排序、详情和操作确认 | 当前运行 |
+| flutter_app/lib/src/domain/server_process.dart、flutter_app/lib/src/ssh/server_process.dart | 短期进程快照、Linux 采样和信号发送 | 当前运行 |
 | flutter_app/lib/src/ui/server_screen.dart | 服务器列表、设置编辑、私钥导入、连接遮罩和外链 | 当前运行 |
 | flutter_app/lib/src/ui/thread_list_screen.dart | Codex/OpenCode/Claude Code lane 切换、搜索/刷新、真实会话列表、新建入口、运行状态、工作目录、Agent 配置、终端和文件管理入口 | 当前运行；三种 Agent 均由真实 adapter 驱动，配置入口按 capability 显示 |
 | flutter_app/lib/src/ui/agent_settings_dialog.dart | 服务器实际配置、草稿 URL/Key/代理模型获取与下拉选择、模型/effort、Codex 自定义 Provider 的 WebSocket/HTTPS 传输选择、带动画的真实测试、回显和保存确认 | 当前运行；Codex/OpenCode/Claude Code 后端均已接入 |
@@ -402,12 +405,26 @@ profile，随后每 10 秒刷新；会话列表只刷新当前 profile。进入 
 本机 Windows Host 不显示 Linux 详情入口。只有详情页处于前台、连接可用且没有其他页面或设置弹层
 遮挡时，ServerStatusMonitor 才执行只读采集。首帧和手动刷新读取完整信息。每次请求结束约 2 秒后
 读取一次 CPU、内存、磁盘和网络计数器，距上次完整采样至少 15 秒才再带上进程、挂载点、TCP、
-温度、GPU 和系统信息。速率按远端运行时长差分，首帧留空。进程按 ps 生命周期平均 CPU 排序，
-只返回进程名，不传命令参数。驱动不提供的指标不作零值显示。
+温度、GPU 和系统信息。速率按远端运行时长差分，首帧留空。概览按 ps 生命周期平均 CPU 排序，
+只返回前五项的 PID、占用率和进程名，以及总数和运行数，不传命令参数。驱动不提供的指标不作零值显示。
 
 详情使用已认证连接，每次执行限时 10 秒、输出上限 64 KiB，不并发轮询。采集失败保留上次结果，
 10 秒后重试。切后台、离开、断连时停止详情调度并丢弃过期结果，恢复或换连接后重新建立基线。
 仅在页面内存保留最近五分钟、最多 151 次采样。列表与后台的基础采样不调用详情脚本。
+同一连接从子页面返回时可继续查看原曲线，跨暂停区间不计算速率。分享预览只取当前快照的时间
+和数值，用户点击后才复制文本或调用系统分享 PNG，省略主机名、地址、进程和设备名。
+
+点击“进程”卡片进入独立路由，概览暂停采集。仅在进程页读取完整列表，默认手动刷新，可选每次
+请求完成后隔 3、5、10 或 30 秒刷新。弹窗、切后台、退出和断连时停止调度。按名称、命令、
+用户或 PID 搜索和八种排序都在本地完成。默认隐藏内核线程，“全部（含内核）”可显示。
+列表采集限时 12 秒，最多 16384 项，传输上限 4 MiB，截断时提示。命令参数在远端限制长度并
+隐藏常见敏感参数，进程表仅留在页面内存中。ps 不支持所需列时回退到 procfs 基本数据。
+读写速率需连续两次采集到相同 PID、启动时刻和可读的 I/O 计数器。
+
+操作仅限 TERM、KILL、HUP、STOP、CONT。确认弹窗显示主机、进程、PID 和用户，发送前再次检查
+当前页面、快照对象和 SSH 连接代次。排除 PID 1、内核线程、僵尸和缺少启动时刻的进程。
+使用当前 SSH 权限，在远端复核 /proc 启动时刻。优先使用 Python 的 pidfd，旧主机在 shell
+信号调用前复核，仍存在极短的 PID 复用窗口。发送后重新读取列表，不把发送成功当作进程已退出。
 
 ### 7.5 SSH 终端（当前实现）
 
@@ -3782,6 +3799,12 @@ request，不能只把全局 timeout 调到很大而留下 pending 请求。
 - `1.8.238+370` 从最近任务页进入服务器状态。点选概览卡可切换大图指标和 1 分钟、5 分钟窗口，
   点按或横滑查看历史读数。按需采集范围见 7.4 节。测试覆盖脚本解析、延迟回包、页面生命周期及图表手势。
 - 思考强度白色滑块采用标签实际档宽，去除 72dp 上限。覆盖 360dp、608dp、有无持续按钮的首尾对齐。
+
+### 17.115 服务器进程管理和状态明细（2026-12-31）
+
+- `1.8.239+371` 增加进程列表、详情、搜索、排序、定时刷新及信号确认。采集与操作边界见 7.4 节。
+- 概览支持四图对照、CPU 和内存构成、Swap、单盘和网卡曲线、挂载点读写、TCP 状态、温度探头、
+  GPU 显存与状态卡分享。测试覆盖计数器差分、设备切换、断连与过期确认、前后台调度、窄屏和分享内容。
 
 ## 18. 文档维护规则
 

@@ -26,7 +26,12 @@ enum _Metric {
   cpu('CPU', 'CPU 使用率', Icons.memory, 0xff76b2ff, 0xff405bcc),
   memory('内存', '内存使用率', Icons.view_week_outlined, 0xff63d3a3, 0xff147c55),
   disk('磁盘读写', '磁盘总读写速度', Icons.storage, 0xffffb667, 0xffae5318),
-  network('网络速率', '网络总速率', Icons.swap_vert, 0xffc09bff, 0xff8145ba);
+  network('网络速率', '网络总速率', Icons.swap_vert, 0xffc09bff, 0xff8145ba),
+  swap('Swap', '交换空间使用率', Icons.swap_horiz, 0xff66cedc, 0xff166577),
+  storage('存储', '文件系统使用率', Icons.sd_storage_outlined, 0xffffca76, 0xff874200),
+  load('负载', '1 分钟平均负载', Icons.speed, 0xffb8a2fb, 0xff6438ae),
+  temperature('温度', '传感器温度', Icons.thermostat, 0xffff8f83, 0xffac4527),
+  gpu('GPU', 'GPU 使用率', Icons.developer_board, 0xff92d28f, 0xff167240);
 
   const _Metric(this.name, this.title, this.icon, this.dark, this.light);
   final String name, title;
@@ -39,17 +44,69 @@ enum _Metric {
   static double? _sum(int? a, int? b) =>
       a == null || b == null ? null : (a + b).toDouble();
 
-  double? value(ServerStatus s) => switch (this) {
-    cpu => s.cpuPercent,
-    memory => s.memoryPercent,
-    disk => _sum(s.diskReadBytesPerSecond, s.diskWriteBytesPerSecond),
-    network => _sum(s.downloadBytesPerSecond, s.uploadBytesPerSecond),
+  Iterable<String> devices(ServerStatus s) => switch (this) {
+    network => s.interfaces.map((e) => e.name),
+    disk => s.disks.map((e) => e.name),
+    storage => s.fileSystems.map((e) => e.mount),
+    temperature => s.temperatures.map((e) => e.name),
+    gpu => s.gpus.map((e) => e.name),
+    _ => const [],
   };
+
+  double? value(ServerStatus s, [String? device]) {
+    switch (this) {
+      case cpu:
+        return s.cpuPercent;
+      case memory:
+        return s.memoryPercent;
+      case swap:
+        return s.swapPercent;
+      case load:
+        return s.load1;
+      case disk:
+        if (device == null) {
+          return _sum(s.diskReadBytesPerSecond, s.diskWriteBytesPerSecond);
+        }
+        final d = s.disks.where((e) => e.name == device).firstOrNull;
+        return _sum(d?.readBytesPerSecond, d?.writeBytesPerSecond);
+      case network:
+        if (device == null) {
+          return _sum(s.downloadBytesPerSecond, s.uploadBytesPerSecond);
+        }
+        final nic = s.interfaces.where((e) => e.name == device).firstOrNull;
+        return _sum(nic?.downloadBytesPerSecond, nic?.uploadBytesPerSecond);
+      case storage:
+        final fs = s.fileSystems
+            .where((e) => e.mount == (device ?? '/'))
+            .firstOrNull;
+        return fs == null || fs.totalBytes == 0
+            ? null
+            : 100 * fs.usedBytes / fs.totalBytes;
+      case temperature:
+        return _max(
+          s.temperatures
+              .where((e) => device == null || device == e.name)
+              .map((e) => e.celsius),
+        );
+      case gpu:
+        return _max(
+          s.gpus
+              .where((e) => device == null || device == e.name)
+              .map((e) => e.busyPercent)
+              .nonNulls,
+        );
+    }
+  }
+
+  static double? _max(Iterable<double> values) =>
+      values.isEmpty ? null : values.reduce(math.max);
 
   String format(double? value) {
     if (value == null) return '—';
     return switch (this) {
-      cpu || memory => '${value.toStringAsFixed(1)}%',
+      cpu || memory || swap || storage || gpu => '${value.toStringAsFixed(1)}%',
+      load => value.toStringAsFixed(2),
+      temperature => '${value.toStringAsFixed(1)} °C',
       disk || network => formatStatusRate(value),
     };
   }
@@ -65,6 +122,7 @@ enum _Metric {
       '读 ${formatStatusRate(s.diskReadBytesPerSecond)} · 写 ${formatStatusRate(s.diskWriteBytesPerSecond)}',
     network =>
       '↓ ${formatStatusRate(s.downloadBytesPerSecond)} · ↑ ${formatStatusRate(s.uploadBytesPerSecond)}',
+    _ => '',
   };
 }
 
@@ -84,6 +142,13 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
     with AutomaticKeepAliveClientMixin {
   _Metric _metric = _Metric.cpu;
   int _minutes = 5;
+  bool _matrix = false;
+  final _devices = <_Metric, String?>{};
+
+  void _focus(_Metric metric) => setState(() {
+    _matrix = false;
+    _metric = metric;
+  });
 
   // Preserve the selected chart while the user scrolls down to the hardware cards.
   @override
@@ -93,16 +158,37 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
   Widget build(BuildContext context) {
     super.build(context);
     final latest = widget.history.lastOrNull;
-    final series = {for (final m in _Metric.values) m: <_Sample>[]};
+    final metrics = [
+      _Metric.cpu,
+      _Metric.memory,
+      _Metric.disk,
+      _Metric.network,
+      if (latest?.swapPercent != null) _Metric.swap,
+      if (latest?.fileSystems.isNotEmpty ?? false) _Metric.storage,
+      if (latest?.load1 != null) _Metric.load,
+      if (latest?.temperatures.isNotEmpty ?? false) _Metric.temperature,
+      if (latest?.gpus.isNotEmpty ?? false) _Metric.gpu,
+    ];
+    if (!metrics.contains(_metric)) _metric = _Metric.cpu;
+    final devices = latest == null
+        ? <String>{}
+        : _metric.devices(latest).toSet();
+    final device = devices.contains(_devices[_metric])
+        ? _devices[_metric]
+        : _metric == _Metric.storage
+        ? (devices.contains('/') ? '/' : devices.firstOrNull)
+        : null;
+    final series = {for (final m in metrics.take(4)) m: <_Sample>[]};
+    final samples = <_Sample>[];
     for (final s in widget.history) {
       final age =
           latest!.sampledAt.difference(s.sampledAt).inMilliseconds / 1000;
       if (age < 0 || age > _minutes * 60) continue;
-      for (final metric in _Metric.values) {
-        series[metric]!.add((age: age, value: metric.value(s)));
+      for (final entry in series.entries) {
+        entry.value.add((age: age, value: entry.key.value(s)));
       }
+      samples.add((age: age, value: _metric.value(s, device)));
     }
-    final samples = series[_metric]!;
     // Fit a short session to the plot without inventing a full window of readings.
     final seconds = math.max(15, samples.firstOrNull?.age.ceil() ?? 0);
     final text = Theme.of(context).textTheme;
@@ -126,7 +212,7 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
 
     Widget tile(_Metric m) {
       final accent = m.color(context);
-      final selected = m == _metric;
+      final selected = !_matrix && m == _metric;
       final points = series[m]!;
       final surface = scheme.surface;
       return Expanded(
@@ -143,7 +229,7 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
             ),
             clipBehavior: Clip.antiAlias,
             child: InkWell(
-              onTap: () => setState(() => _metric = m),
+              onTap: () => _focus(m),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(12, 11, 12, 7),
                 child: Column(
@@ -204,9 +290,22 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 8,
                   children: [
-                    Text(_metric.title, style: text.titleMedium),
+                    Text(
+                      _matrix ? '指标对比' : _metric.title,
+                      style: text.titleMedium,
+                    ),
                     Wrap(
                       children: [
+                        IconButton(
+                          tooltip: _matrix ? '单项曲线' : '对比四项指标',
+                          onPressed: () => setState(() => _matrix = !_matrix),
+                          icon: Icon(
+                            _matrix
+                                ? Icons.show_chart
+                                : Icons.grid_view_rounded,
+                            size: 18,
+                          ),
+                        ),
                         for (final n in [1, 5])
                           Semantics(
                             selected: n == _minutes,
@@ -228,35 +327,288 @@ class _ServerStatusChartsState extends State<ServerStatusCharts>
                     ),
                   ],
                 ),
-                Wrap(
-                  spacing: 16,
-                  children: [
-                    Text('平均 ${_metric.format(mean)}', style: text.bodySmall),
-                    Text('峰值 ${_metric.format(peak)}', style: text.bodySmall),
-                  ],
-                ),
-                if (peak == null)
-                  SizedBox(
-                    height: 132,
-                    child: Center(
-                      child: Text(
-                        samples.length <= 1 ? '等待采样' : '暂无数据',
-                        style: text.bodySmall,
+                if (_matrix)
+                  _Comparison(
+                    series: series,
+                    seconds: seconds,
+                    onSelect: _focus,
+                  )
+                else ...[
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      spacing: 6,
+                      children: [
+                        for (final metric in metrics)
+                          ChoiceChip(
+                            key: ValueKey('status-metric-${metric.name}'),
+                            label: Text(switch (metric) {
+                              _Metric.memory => 'RAM',
+                              _Metric.disk => '磁盘',
+                              _Metric.network => '网络',
+                              _ => metric.name,
+                            }),
+                            selected: _metric == metric,
+                            showCheckmark: false,
+                            labelStyle: text.labelMedium?.copyWith(
+                              color: _metric == metric
+                                  ? metric.color(context)
+                                  : scheme.onSurfaceVariant,
+                            ),
+                            selectedColor: metric
+                                .color(context)
+                                .withValues(alpha: .14),
+                            side: BorderSide.none,
+                            visualDensity: VisualDensity.compact,
+                            onSelected: (_) => _focus(metric),
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (devices.isNotEmpty)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: PopupMenuButton<String>(
+                        tooltip: '选择设备',
+                        onSelected: (v) => setState(
+                          () => _devices[_metric] = v.isEmpty ? null : v,
+                        ),
+                        itemBuilder: (_) => [
+                          if (_metric != _Metric.storage)
+                            PopupMenuItem(
+                              value: '',
+                              child: Text(_metric.defaultDevice(latest!)),
+                            ),
+                          for (final d in devices)
+                            PopupMenuItem(value: d, child: Text(d)),
+                        ],
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Flexible(
+                              child: Text(
+                                device ?? _metric.defaultDevice(latest!),
+                                style: text.labelLarge,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                            const Icon(Icons.arrow_drop_down),
+                          ],
+                        ),
                       ),
                     ),
-                  )
-                else
-                  _Plot(
-                    key: ValueKey((_metric, _minutes)),
-                    metric: _metric,
-                    samples: samples,
-                    seconds: seconds,
-                    peak: peak,
+                  Wrap(
+                    spacing: 16,
+                    children: [
+                      Text('平均 ${_metric.format(mean)}', style: text.bodySmall),
+                      Text('峰值 ${_metric.format(peak)}', style: text.bodySmall),
+                      if (latest != null)
+                        Text(
+                          '当前 ${_metric.format(samples.lastOrNull?.value)}',
+                          style: text.bodySmall,
+                        ),
+                    ],
                   ),
+                  if (peak == null)
+                    SizedBox(
+                      height: 132,
+                      child: Center(
+                        child: Text(
+                          samples.length <= 1 ? '等待采样' : '暂无数据',
+                          style: text.bodySmall,
+                        ),
+                      ),
+                    )
+                  else
+                    _Plot(
+                      key: ValueKey((_metric, _minutes, device)),
+                      metric: _metric,
+                      samples: samples,
+                      seconds: seconds,
+                      peak: peak,
+                    ),
+                  if (latest != null) _Breakdown(_metric, latest),
+                ],
               ],
             ),
           ),
         ),
+      ],
+    );
+  }
+}
+
+extension on _Metric {
+  String defaultDevice(ServerStatus status) => switch (this) {
+    _Metric.network =>
+      status.defaultInterface == null
+          ? '全部网卡'
+          : '默认网卡 · ${status.defaultInterface}',
+    _Metric.disk => '全部物理磁盘',
+    _Metric.gpu => '繁忙度最高的 GPU',
+    _Metric.temperature => '最高温度',
+    _ => '',
+  };
+}
+
+class _Comparison extends StatelessWidget {
+  const _Comparison({
+    required this.series,
+    required this.seconds,
+    required this.onSelect,
+  });
+  final Map<_Metric, List<_Sample>> series;
+  final int seconds;
+  final ValueChanged<_Metric> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = Theme.of(context).textTheme;
+    return LayoutBuilder(
+      builder: (context, box) {
+        final w = (box.maxWidth - 10) / 2;
+        return Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          children: [
+            for (final MapEntry(key: m, value: points) in series.entries)
+              SizedBox(
+                width: w,
+                child: InkWell(
+                  onTap: () => onSelect(m),
+                  borderRadius: BorderRadius.circular(12),
+                  child: Padding(
+                    padding: const EdgeInsets.all(6),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      spacing: 6,
+                      children: [
+                        _FitText(m.name, text.labelLarge),
+                        _FitText(
+                          m.format(points.lastOrNull?.value),
+                          text.titleMedium?.copyWith(color: m.color(context)),
+                        ),
+                        SizedBox(
+                          height: 76,
+                          child: CustomPaint(
+                            painter: _Line(
+                              points,
+                              seconds,
+                              m.color(context),
+                              grid: Theme.of(context).dividerColor,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+class _Breakdown extends StatelessWidget {
+  const _Breakdown(this.metric, this.data);
+  final _Metric metric;
+  final ServerStatus data;
+
+  @override
+  Widget build(BuildContext context) {
+    final s = data;
+    final theme = Theme.of(context);
+    final parts = <(String, num, Color)>[];
+    String? note;
+    const blue = Color(0xff599bf9),
+        amber = Color(0xffe3a951),
+        green = Color(0xff46bd8a),
+        purple = Color(0xffb593f9);
+    final idle = theme.colorScheme.onSurfaceVariant.withValues(alpha: .55);
+    if (metric == _Metric.cpu || metric == _Metric.load) {
+      if (s.load1 != null) {
+        note =
+            '平均负载 (1 / 5 / 15 分钟)　${[s.load1, s.load5, s.load15].map((n) => n?.toStringAsFixed(2) ?? '—').join('  /  ')}';
+      }
+      if (metric == _Metric.cpu && s.cpuUserPercent != null) {
+        parts.addAll([
+          ('用户', s.cpuUserPercent!, blue),
+          if (s.cpuSystemPercent != null) ('系统', s.cpuSystemPercent!, green),
+          if (s.cpuIoWaitPercent != null)
+            ('I/O 等待', s.cpuIoWaitPercent!, amber),
+          if (s.cpuOtherPercent != null) ('其他', s.cpuOtherPercent!, purple),
+          if (s.cpuIdlePercent != null) ('空闲', s.cpuIdlePercent!, idle),
+        ]);
+      }
+    } else if (metric == _Metric.memory &&
+        s.memoryAvailableBytes != null &&
+        s.memoryUsedBytes != null) {
+      final available = s.memoryAvailableBytes!;
+      final free = math.min(s.memoryFreeBytes ?? available, available);
+      parts.addAll([
+        ('已用', s.memoryUsedBytes!, green),
+        if (available > free) ('可回收', available - free, blue),
+        (s.memoryFreeBytes == null ? '可用' : '空闲', free, idle),
+      ]);
+      note = [
+        '可用 ${formatStatusBytes(available)}',
+        if (s.memoryCachedBytes != null)
+          '缓存 ${formatStatusBytes(s.memoryCachedBytes)}',
+        if (s.memoryBuffersBytes != null)
+          '缓冲 ${formatStatusBytes(s.memoryBuffersBytes)}',
+      ].join('  ·  ');
+    } else if (metric == _Metric.swap && s.swapUsedBytes != null) {
+      final cached = math.min(s.swapCachedBytes ?? 0, s.swapUsedBytes!);
+      parts.addAll([
+        ('已用', s.swapUsedBytes! - cached, blue),
+        if (s.swapCachedBytes != null) ('缓存', cached, amber),
+        if (s.swapFreeBytes != null) ('空闲', s.swapFreeBytes!, idle),
+      ]);
+    }
+    if (parts.isEmpty && note == null) return const SizedBox.shrink();
+    final total = parts.fold<num>(0, (sum, p) => sum + p.$2);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      spacing: 8,
+      children: [
+        if (total > 0) ...[
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: Row(
+              children: [
+                for (final (_, value, color) in parts)
+                  if (value > 0)
+                    Expanded(
+                      flex: math.max(1, (10000 * value / total).round()),
+                      child: Container(color: color, height: 6),
+                    ),
+              ],
+            ),
+          ),
+          Wrap(
+            spacing: 14,
+            runSpacing: 6,
+            children: [
+              for (final (name, value, color) in parts)
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.circle, size: 7, color: color),
+                    const SizedBox(width: 5),
+                    Flexible(
+                      child: Text(
+                        '$name ${metric == _Metric.cpu ? '${value.toStringAsFixed(1)}%' : formatStatusBytes(value)}',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ),
+                  ],
+                ),
+            ],
+          ),
+        ],
+        if (note != null) Text(note, style: theme.textTheme.bodySmall),
       ],
     );
   }

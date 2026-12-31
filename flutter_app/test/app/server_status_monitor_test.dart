@@ -111,8 +111,9 @@ void main() {
     expect(client.commands, hasLength(10));
     monitor.setActive(true);
     await tester.pump();
-    expect(monitor.history.single.hostname, 'test-11');
-    expect(monitor.history.single.cpuPercent, isNull);
+    expect(monitor.history, hasLength(11));
+    expect(monitor.history.last.hostname, 'test-11');
+    expect(monitor.history.last.cpuPercent, isNull);
     monitor.dispose();
     await tester.pump(const Duration(minutes: 1));
     expect(client.commands, hasLength(11));
