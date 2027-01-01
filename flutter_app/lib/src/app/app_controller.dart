@@ -47,9 +47,11 @@ import '../platform/windows_local_server_client.dart';
 import '../ssh/server_connection_manager.dart';
 import '../ssh/ssh_server_client.dart';
 import '../ssh/terminal_manager.dart';
+import '../ui/work_content.dart' show normalizeTimelineEntriesForDisplay;
 
 part 'app_controller_message_queue.dart';
 part 'app_controller_history_edit.dart';
+part 'app_controller_thread_repair.dart';
 part 'app_controller_thread_title.dart';
 
 typedef VersionCatalogState = ({
@@ -3256,6 +3258,10 @@ class AppController extends StateNotifier<AppUiState> {
       }
     }
   }
+
+  bool get canRepairActiveThread => !state.submitting && _repairSourceReady;
+
+  Future<void> repairActiveThread() => _repairActiveThread();
 
   bool get supportsActiveThreadFork {
     final profileId = state.selectedProfileId;

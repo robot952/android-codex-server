@@ -7,7 +7,7 @@ const _failure = 'codex.failure';
 bool isCodexRetry(TimelineEntry row) =>
     row.kind == TimelineKind.notice && row.status == _retry;
 
-bool _isFailure(TimelineEntry row) =>
+bool isCodexFailure(TimelineEntry row) =>
     row.kind == TimelineKind.notice && row.status == _failure;
 
 // Command output, token counters and background tasks may all advance while
@@ -52,6 +52,7 @@ String codexTurnErrorText(Map<String, Object?> params, {required bool retry}) {
     final count = match == null ? '' : ' ${match[1]}/${match[2]}';
     return '正在重连$count\n${reason.isEmpty ? '上游暂未提供具体原因' : reason}';
   }
+  if (isMissingPreviousResponse(reason)) return reason;
   // Preserve ordinary CLI messages. Raw transport errors can embed an entire
   // provider response or request URL, even in the final message itself.
   if (message.isEmpty ||
@@ -92,10 +93,11 @@ List<TimelineEntry> putCodexTurnNotice(
 ) {
   final index = rows.lastIndexWhere(
     (row) =>
-        row.turnId == notice.turnId && (isCodexRetry(row) || _isFailure(row)),
+        row.turnId == notice.turnId &&
+        (isCodexRetry(row) || isCodexFailure(row)),
   );
   if (index < 0) return [...rows, notice];
-  if (_isFailure(rows[index]) && isCodexRetry(notice)) return rows;
+  if (isCodexFailure(rows[index]) && isCodexRetry(notice)) return rows;
   return rows.toList()..[index] = notice;
 }
 
@@ -108,14 +110,14 @@ List<TimelineEntry> restoreCodexTurnNotices(
 ) {
   final failures = {
     for (final entry in cached)
-      if (_isFailure(entry)) entry.turnId: entry,
+      if (isCodexFailure(entry)) entry.turnId: entry,
   };
   final retry = cached.reversed.where(isCodexRetry).firstOrNull;
   // Full history can already include cached notices, with the refreshed
   // turn's new status. Item pages normally omit them altogether.
   bool stale(TimelineEntry row) =>
       isCodexRetry(row) ||
-      (_isFailure(row) &&
+      (isCodexFailure(row) &&
           (row.turnId == activeTurnId ||
               (row.turnStatus.isNotEmpty && row.turnStatus != 'failed')));
   var result = rows.any(stale)
@@ -128,7 +130,7 @@ List<TimelineEntry> restoreCodexTurnNotices(
     for (var i = 0; i < result.length; i++) {
       final entry = result[i];
       if (!failures.containsKey(entry.turnId)) continue;
-      if (_isFailure(entry) ||
+      if (isCodexFailure(entry) ||
           entry.turnId == activeTurnId ||
           (entry.turnStatus.isNotEmpty && entry.turnStatus != 'failed')) {
         failures.remove(entry.turnId);

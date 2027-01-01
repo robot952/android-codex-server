@@ -1,4 +1,6 @@
+import 'package:codex_remote/src/agent/codex_protocol.dart';
 import 'package:codex_remote/src/agent/codex_retry_reason.dart';
+import 'package:codex_remote/src/agent/codex_turn_notice.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -32,6 +34,100 @@ void main() {
       );
     }
   });
+
+  const missing = '上游找不到之前的响应（previous_response_not_found）';
+  const lost = "Previous response with id 'resp_fixture' not found.";
+  test('a gateway can wrap a missing response on the first retry', () {
+    const params = {
+      'willRetry': true,
+      'error': {
+        'message': progress,
+        'codexErrorInfo': {
+          'responseStreamDisconnected': {'httpStatusCode': 502},
+        },
+        'additionalDetails': {
+          'status': 409,
+          'error': {'code': 'previous_response_not_found', 'message': lost},
+        },
+      },
+    };
+    final text = codexTurnErrorText(params, retry: true);
+    expect(text, '正在重连 1/5\nHTTP 502 · $missing');
+    expect(isMissingPreviousResponse(text), isTrue);
+    expect(
+      reason(
+        details:
+            'unexpected status 502: {"url":"https://fixture.invalid/",'
+            '"error":{"code":"previous_response_not_found","message":"private"}}',
+      ),
+      'HTTP 502 · $missing',
+    );
+  });
+
+  test('explicit upstream codes and messages survive without exposing IDs', () {
+    for (final params in <Map<String, Object?>>[
+      {'code': 'previous_response_not_found'},
+      {'error': 'previous_response_not_found'},
+      {
+        'error': {'message': lost},
+      },
+      {'message': "previous response with ID 'resp_fixture' was not found"},
+    ]) {
+      expect(codexTurnErrorText(params, retry: false), missing);
+    }
+    expect(
+      reason(details: '409 previous_response_not_found'),
+      'HTTP 409 · $missing',
+    );
+    const failure = {
+      'message': 'private server body',
+      'additionalDetails': {
+        'statusCode': 409,
+        'error': {'message': lost},
+      },
+    };
+    expect(
+      codexTurnErrorText({'willRetry': false, 'error': failure}, retry: false),
+      'HTTP 409 · $missing',
+    );
+    final history = CodexPayloadParser.parseTurnsPage({
+      'data': [
+        {'id': 'failed', 'status': 'failed', 'error': failure, 'items': []},
+      ],
+    });
+    expect(history.timeline.single.text, 'HTTP 409 · $missing');
+  });
+
+  test(
+    'ordinary HTTP statuses, URLs and unrelated turn items do not imply missing history',
+    () {
+      for (final example in [
+        'HTTP 502 · 网关错误',
+        'HTTP 409',
+        'Previous response is invalid',
+        'unrelated_previous_response_not_found',
+        'https://fixture.invalid/?q=previous_response_not_found',
+      ]) {
+        expect(isMissingPreviousResponse(example), isFalse);
+      }
+      expect(
+        codexRetryReason({
+          'error': {'message': 'HTTP 409'},
+          'items': [
+            {'message': lost},
+          ],
+        }),
+        'HTTP 409',
+      );
+      expect(
+        reason(
+          details:
+              'HTTP 502: https://fixture.invalid/previous_response_not_found',
+        ),
+        'HTTP 502 · 网关错误',
+      );
+    },
+  );
 
   test('stream errors retain more specific causes when available', () {
     const stream = {

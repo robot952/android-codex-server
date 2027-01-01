@@ -1,3 +1,14 @@
+const _missingCode = 'previous_response_not_found';
+final _missingPrevious = RegExp(
+  r'\bprevious_response_not_found\b|'
+  r'\bprevious\s+response\s+with\s+id\b\s*[:=]?\s*\S{1,512}\s+(?:(?:was|is)\s+)?not\s+found\b',
+  caseSensitive: false,
+);
+
+/// A gateway status alone does not identify a missing previous response.
+bool isMissingPreviousResponse(String text) =>
+    _missingPrevious.hasMatch(text.replaceAll(_url, ''));
+
 /// Only return known descriptions and HTTP codes. Provider details can contain
 /// private response bodies, URLs and credentials, even on the first retry.
 String codexRetryReason(Map<String, Object?> params) {
@@ -33,6 +44,8 @@ String codexRetryReason(Map<String, Object?> params) {
       _httpCode(error) ??
       _httpCode(params) ??
       _httpStatus.firstMatch(details)?.group(1);
+  final missing = _missingResponseReason(params, code);
+  if (missing != null) return missing;
   if (code != null) {
     final reason = switch (code) {
       '400' => '请求无效',
@@ -95,14 +108,66 @@ String codexRetryReason(Map<String, Object?> params) {
   };
 }
 
-final _url = RegExp(r'(?:https?|wss?)://\S+');
+// Restrict traversal to error fields. A historical turn can also contain
+// unrelated user text and tool output that mention the same error code.
+String? _missingResponseReason(Map<String, Object?> params, String? status) {
+  var remaining = 32;
+  String? find(Object? value, String? outerCode) {
+    if (--remaining < 0) return null;
+    if (value is String) {
+      final text = value.length > 2048 ? value.substring(0, 2048) : value;
+      if (!isMissingPreviousResponse(text)) return null;
+      final safe = text.toLowerCase().replaceAll(_url, '');
+      final code =
+          outerCode ??
+          _httpStatus.firstMatch(safe)?.group(1) ??
+          _bareStatus.firstMatch(safe)?.group(1);
+      const reason = '上游找不到之前的响应（$_missingCode）';
+      return code == null ? reason : 'HTTP $code · $reason';
+    }
+    if (value is! Map) return null;
+    final code = outerCode ?? _httpCode(value, includeStatus: true);
+    for (final key in const [
+      'code',
+      'message',
+      'error',
+      'additionalDetails',
+      'additional_details',
+      'details',
+      'data',
+      'body',
+      'codexErrorInfo',
+      'codex_error_info',
+      'httpConnectionFailed',
+      'responseStreamDisconnected',
+      'responseStreamConnectionFailed',
+    ]) {
+      if (value[key] == null) continue;
+      final result = find(value[key], code);
+      if (result != null) return result;
+    }
+    return null;
+  }
+
+  return find(params, status);
+}
+
+final _url = RegExp(r'''(?:https?|wss?)://[^\s"'\\]+''', caseSensitive: false);
+final _bareStatus = RegExp(
+  r'\b([45]\d\d)[\s:·-]+(?:previous_response_not_found|previous response with id)\b',
+);
 final _httpStatus = RegExp(
   r'\b(?:http(?:/[\d.]+)?|(?:unexpected )?status(?: code)?)[: =]+([45]\d\d)\b',
 );
 
-String? _httpCode(Object? source) {
+String? _httpCode(Object? source, {bool includeStatus = false}) {
   if (source is! Map) return null;
-  final value = source['httpStatusCode'] ?? source['http_status_code'];
+  final value =
+      source['httpStatusCode'] ??
+      source['http_status_code'] ??
+      (includeStatus
+          ? source['statusCode'] ?? source['status_code'] ?? source['status']
+          : null);
   final code = value is String ? int.tryParse(value, radix: 10) : value;
   return code is int && code >= 400 && code < 600 ? '$code' : null;
 }

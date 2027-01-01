@@ -725,6 +725,35 @@ final class CodexProtocolGeneration {
     },
   );
 
+  /// Rebuild only the user and assistant text. Never forward raw source
+  /// items, tool calls, encrypted context, or provider response identities.
+  CodexRpcRequest threadInjectItems({
+    required String threadId,
+    required List<({bool assistant, String text})> messages,
+  }) {
+    _requireNonEmpty(threadId, 'threadId');
+    return request(
+      'thread/inject_items',
+      params: {
+        'threadId': threadId,
+        'items': [
+          for (final message in messages)
+            {
+              'type': 'message',
+              'role': message.assistant ? 'assistant' : 'user',
+              if (message.assistant) 'phase': 'final_answer',
+              'content': [
+                {
+                  'type': message.assistant ? 'output_text' : 'input_text',
+                  'text': message.text,
+                },
+              ],
+            },
+        ],
+      },
+    );
+  }
+
   CodexRpcRequest threadRead({
     required String threadId,
     bool includeTurns = true,

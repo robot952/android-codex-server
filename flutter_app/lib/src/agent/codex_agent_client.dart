@@ -395,6 +395,7 @@ class CodexAgentClient
         RemoteAgentTurnClient,
         RemoteAgentSteerClient,
         RemoteAgentThreadCreateClient,
+        RemoteAgentThreadRepairClient,
         RemoteAgentThreadForkClient,
         RemoteAgentThreadRevertClient,
         RemoteAgentApprovalClient,
@@ -1584,6 +1585,19 @@ class CodexAgentClient
     String? model,
     ApprovalMode approvalMode = ApprovalMode.requestApproval,
     SandboxChoice? sandbox,
+  }) => _startThread(
+    cwd: cwd,
+    model: model,
+    approvalMode: approvalMode,
+    sandbox: sandbox,
+  );
+
+  Future<AgentSession> _startThread({
+    required String? cwd,
+    required String? model,
+    required ApprovalMode approvalMode,
+    required SandboxChoice? sandbox,
+    String? repairSourceId,
   }) async {
     final scope = _requireScope();
     final response = await _request(
@@ -1596,15 +1610,100 @@ class CodexAgentClient
       ),
       timeout: threadRequestTimeout,
     );
-    final snapshot = CodexPayloadParser.parseThreadPayload(
-      response.resultOrThrow(),
-    );
+    final result = response.resultOrThrow();
+    final snapshot = CodexPayloadParser.parseThreadPayload(result);
     if (snapshot == null) throw StateError('${kind.label} 返回的新会话内容无效');
+    if (repairSourceId != null) {
+      // A permissive history parser can skip malformed turns. Check the
+      // original thread/start envelope too before writing anything to it.
+      final raw = result is Map ? result['thread'] : null;
+      final thread = snapshot.thread;
+      if (raw is! Map ||
+          raw['id'] != thread.id ||
+          thread.id.trim().isEmpty ||
+          thread.id != thread.id.trim() ||
+          thread.id.toLowerCase() == repairSourceId.toLowerCase() ||
+          raw['sessionId'] == repairSourceId ||
+          raw['forkedFromId'] != null ||
+          raw['parentThreadId'] != null ||
+          raw['attachedToThreadId'] != null ||
+          raw['ephemeral'] == true ||
+          raw['canAcceptDirectInput'] == false ||
+          (raw['turns'] != null &&
+              (raw['turns'] is! List || (raw['turns'] as List).isNotEmpty)) ||
+          thread.preview.isNotEmpty ||
+          thread.source == 'subAgent' ||
+          thread.status != 'idle' ||
+          thread.activeTurnId != null ||
+          (thread.cwd.isNotEmpty && thread.cwd != cwd)) {
+        throw StateError('无法确认 Codex 创建了独立的空白会话，已取消导入');
+      }
+    }
     return AgentSession(
       thread: snapshot.thread,
       timeline: snapshot.timeline,
       tokenUsage: snapshot.tokenUsage,
     );
+  }
+
+  @override
+  Future<AgentSession> createRepairedThread({
+    required String sourceThreadId,
+    required String cwd,
+    required List<({bool assistant, String text})> messages,
+    String? model,
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+    SandboxChoice? sandbox,
+  }) async {
+    if (kind != AgentKind.codex) throw UnsupportedError('仅 Codex 支持修复对话');
+    final scope = _requireScope();
+    void checkConnection() {
+      if (!scope.isCurrent || !isConnected || _lossEmitted) {
+        throw StateError('Codex 修复对话请求已失效');
+      }
+    }
+
+    checkConnection();
+    if (sourceThreadId.trim().isEmpty || cwd.trim().isEmpty) {
+      throw ArgumentError('缺少原会话或工作目录');
+    }
+    if (messages.length > repairMaxMessages) {
+      throw ArgumentError('修复对话最多导入 $repairMaxMessages 条消息');
+    }
+    final context = List.of(messages, growable: false);
+    var length = 0;
+    for (final message in context) {
+      length += message.text.length;
+      if (length > repairMaxTextChars) {
+        throw ArgumentError('修复对话最多导入 $repairMaxTextChars 个字符');
+      }
+      if (message.text.trim().isEmpty) throw ArgumentError('导入消息不能为空');
+    }
+    final session = await _startThread(
+      repairSourceId: sourceThreadId.trim(),
+      cwd: cwd,
+      model: model,
+      approvalMode: approvalMode,
+      sandbox: sandbox,
+    );
+    checkConnection();
+    if (context.isEmpty) return session;
+    // Atomic append to the new thread only. A timeout may mean that the
+    // server already appended these messages, so never retry this RPC.
+    final response = await _request(
+      scope.threadInjectItems(threadId: session.thread.id, messages: context),
+      timeout: threadRequestTimeout,
+    );
+    checkConnection();
+    if (response.error?.code == -32601) {
+      throw UnsupportedError('当前 Codex 不支持导入对话，请升级服务器上的 Codex');
+    }
+    // Provider errors can echo the submitted messages. Keep the original
+    // text and response data out of exceptions and diagnostic logs.
+    if (response.isError || response.result is! Map) {
+      throw StateError('Codex 未确认导入对话，原会话未修改');
+    }
+    return session;
   }
 
   @override

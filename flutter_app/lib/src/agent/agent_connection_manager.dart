@@ -598,6 +598,52 @@ class AgentConnectionManager {
     return session;
   }
 
+  bool supportsThreadRepair(AgentConnectionKey key) {
+    final client = _entries[key]?.client;
+    return key.agent == AgentKind.codex &&
+        client != null &&
+        client.kind == AgentKind.codex &&
+        client.isConnected &&
+        client is RemoteAgentThreadRepairClient;
+  }
+
+  Future<AgentSession> createRepairedThread(
+    AgentConnectionKey key, {
+    required String sourceThreadId,
+    required String cwd,
+    required List<({bool assistant, String text})> messages,
+    String? model,
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+    SandboxChoice? sandbox,
+  }) async {
+    final entry = _requireConnected(key);
+    if (!supportsThreadRepair(key)) {
+      throw UnsupportedError('当前 Agent 不支持修复对话');
+    }
+    final generation = entry.generation;
+    final remote = remoteGeneration(key);
+    final session = await (entry.client as RemoteAgentThreadRepairClient)
+        .createRepairedThread(
+          sourceThreadId: sourceThreadId,
+          cwd: cwd,
+          messages: messages,
+          model: model,
+          approvalMode: approvalMode,
+          sandbox: sandbox,
+        );
+    if (!_isCurrent(key, entry) ||
+        entry.generation != generation ||
+        remoteGeneration(key) != remote ||
+        !entry.client.isConnected) {
+      throw StateError('Agent 修复对话请求已失效');
+    }
+    final id = session.thread.id.trim();
+    if (id.isEmpty || id == sourceThreadId.trim()) {
+      throw StateError('Codex 没有返回独立的新会话');
+    }
+    return session;
+  }
+
   bool supportsForkAtTurn(AgentConnectionKey key) {
     final client = _entries[key]?.client;
     return key.agent == AgentKind.codex &&

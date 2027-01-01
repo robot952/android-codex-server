@@ -249,6 +249,23 @@ abstract interface class RemoteAgentThreadCreateClient {
   });
 }
 
+// Bound the text sent by one repair request in Dart UTF-16 code units.
+const int repairMaxTextChars = 60000;
+const int repairMaxMessages = 120;
+
+/// Start an independent conversation with plain model-visible context only.
+/// No source mutation, replay of prior calls, or model turn is permitted.
+abstract interface class RemoteAgentThreadRepairClient {
+  Future<AgentSession> createRepairedThread({
+    required String sourceThreadId,
+    required String cwd,
+    required List<({bool assistant, String text})> messages,
+    String? model,
+    ApprovalMode approvalMode = ApprovalMode.requestApproval,
+    SandboxChoice? sandbox,
+  });
+}
+
 /// Atomic, inclusive fork at a server-defined turn boundary. Adapters must not
 /// emulate this by rolling back the source or by copying the visible timeline.
 abstract interface class RemoteAgentThreadForkClient {

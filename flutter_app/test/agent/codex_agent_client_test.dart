@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:codex_remote/src/agent/agent_connection_manager.dart';
 import 'package:codex_remote/src/agent/claude_code_agent_client.dart';
 import 'package:codex_remote/src/agent/codex_agent_client.dart';
 import 'package:codex_remote/src/agent/codex_protocol.dart';
@@ -11,6 +12,7 @@ import 'package:codex_remote/src/agent/remote_agent_client.dart';
 import 'package:codex_remote/src/agent/remote_bootstrap.dart';
 import 'package:codex_remote/src/domain/model_catalog.dart';
 import 'package:codex_remote/src/domain/models.dart';
+import 'package:codex_remote/src/ssh/server_connection_manager.dart';
 import 'package:codex_remote/src/ssh/ssh_server_client.dart';
 import 'package:dartssh2/dartssh2.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -308,6 +310,260 @@ class _FakeSshSocket implements SSHSocket {
 }
 
 void main() {
+  group('thread repair', () {
+    const profile = ServerProfile(id: 's', remoteCommand: 'codex app-server');
+    const key = AgentConnectionKey(profileId: 's', agent: AgentKind.codex);
+    const fresh = {
+      'thread': {
+        'id': 'new',
+        'cwd': '/project',
+        'turns': [],
+        'status': {'type': 'idle'},
+      },
+    };
+    const messages = [
+      (assistant: false, text: 'synthetic user text'),
+      (assistant: true, text: 'synthetic assistant text'),
+    ];
+    Future<CodexAgentClient> open(_FakeCodexSession session) async {
+      final client = CodexAgentClient(sessionOpener: (_, _) async => session);
+      addTearDown(client.close);
+      await client.connect(profile, _FakeCodexHost());
+      return client;
+    }
+
+    List<dynamic> calls(_FakeCodexSession session) => session.writes
+        .map(jsonDecode)
+        .where((r) => !['initialize', 'initialized'].contains(r['method']))
+        .toList();
+
+    test(
+      'creates an independent thread and imports only typed text once',
+      () async {
+        final wire = _FakeCodexSession(results: {'thread/start': fresh});
+        final hosts = ServerConnectionManager(
+          clientFactory: _FakeCodexHost.new,
+        );
+        addTearDown(hosts.close);
+        final manager = AgentConnectionManager(
+          hosts,
+          clientFactory: (_) =>
+              CodexAgentClient(sessionOpener: (_, _) async => wire),
+        );
+        addTearDown(manager.close);
+        expect(manager.supportsThreadRepair(key), isFalse);
+        await hosts.connect(profile);
+        await manager.connect(profile, AgentKind.codex);
+        expect(manager.supportsThreadRepair(key), isTrue);
+        final context = messages.toList();
+        final pending = manager.createRepairedThread(
+          key,
+          sourceThreadId: 'source',
+          cwd: '/project',
+          model: 'mock-model',
+          messages: context,
+          approvalMode: ApprovalMode.autoApprove,
+          sandbox: SandboxChoice.readOnly,
+        );
+        context.clear();
+        final repaired = await pending;
+        expect(repaired.thread.id, 'new');
+        expect(repaired.timeline, isEmpty);
+        final requests = calls(wire);
+        expect(requests.map((r) => r['method']), [
+          'thread/start',
+          'thread/inject_items',
+        ]);
+        final start = requests.first['params'];
+        expect(start['cwd'], '/project');
+        expect(start['model'], 'mock-model');
+        expect(start['sandbox'], 'read-only');
+        expect(start['approvalPolicy'], 'on-request');
+        expect(start['ephemeral'], isFalse);
+        expect(requests.last['params'], {
+          'threadId': 'new',
+          'items': [
+            {
+              'type': 'message',
+              'role': 'user',
+              'content': [
+                {'type': 'input_text', 'text': messages.first.text},
+              ],
+            },
+            {
+              'type': 'message',
+              'role': 'assistant',
+              'phase': 'final_answer',
+              'content': [
+                {'type': 'output_text', 'text': messages.last.text},
+              ],
+            },
+          ],
+        });
+        expect(wire.writes.join(), isNot(contains('source')));
+        await manager.disconnect(profile.id);
+        expect(manager.supportsThreadRepair(key), isFalse);
+      },
+    );
+
+    test(
+      'only Codex can import context and an empty history skips injection',
+      () async {
+        for (final client in [ClaudeCodeAgentClient(), OpenCodeAgentClient()]) {
+          addTearDown(client.close);
+          await expectLater(
+            client.createRepairedThread(
+              sourceThreadId: 'source',
+              cwd: '/project',
+              messages: messages,
+            ),
+            throwsUnsupportedError,
+          );
+        }
+        final wire = _FakeCodexSession(results: {'thread/start': fresh});
+        final client = await open(wire);
+        final created = await client.createRepairedThread(
+          sourceThreadId: 'source',
+          cwd: '/project',
+          messages: const [],
+        );
+        expect(created.thread.id, 'new');
+        expect(calls(wire).single['method'], 'thread/start');
+      },
+    );
+
+    test(
+      'validates the entire bounded input before creating a new thread',
+      () async {
+        final wire = _FakeCodexSession(results: {'thread/start': fresh});
+        final client = await open(wire);
+        for (final invalid in [
+          List.filled(121, messages.first),
+          [(assistant: false, text: ' ')],
+          [(assistant: false, text: '😀' * 30000), messages.last],
+        ]) {
+          await expectLater(
+            client.createRepairedThread(
+              sourceThreadId: 'source',
+              cwd: '/project',
+              messages: invalid,
+            ),
+            throwsArgumentError,
+          );
+        }
+        expect(calls(wire), isEmpty);
+        await client.createRepairedThread(
+          sourceThreadId: 'source',
+          cwd: '/project',
+          messages: List.filled(120, (assistant: false, text: 'a' * 500)),
+        );
+        expect(calls(wire), hasLength(2));
+      },
+    );
+
+    test(
+      'never appends to the source, an existing thread or an active task',
+      () async {
+        for (final fields in [
+          {'id': 'source'},
+          {'id': ' '},
+          {'status': 'active'},
+          {'activeTurnId': 'busy'},
+          {
+            'turns': [
+              {'id': 'existing'},
+            ],
+          },
+          {'preview': 'previous'},
+          {'cwd': '/elsewhere'},
+          {'forkedFromId': 'source'},
+          {'ephemeral': true},
+        ]) {
+          final wire = _FakeCodexSession(
+            results: {
+              'thread/start': {
+                'thread': {'id': 'new', ...fields},
+              },
+            },
+          );
+          final client = await open(wire);
+          await expectLater(
+            client.createRepairedThread(
+              sourceThreadId: 'source',
+              cwd: '/project',
+              messages: messages,
+            ),
+            throwsStateError,
+          );
+          expect(calls(wire).single['method'], 'thread/start');
+        }
+      },
+    );
+
+    test(
+      'a connection change before injection invalidates the repair',
+      () async {
+        late final CodexAgentClient client;
+        final wire = _FakeCodexSession(
+          replyFor: (r) {
+            if (r['method'] == 'thread/start') {
+              scheduleMicrotask(() => unawaited(client.disconnect()));
+              return {'result': fresh};
+            }
+            return {'result': {}};
+          },
+        );
+        client = await open(wire);
+        await expectLater(
+          client.createRepairedThread(
+            sourceThreadId: 'source',
+            cwd: '/project',
+            messages: messages,
+          ),
+          throwsStateError,
+        );
+        expect(calls(wire).single['method'], 'thread/start');
+      },
+    );
+
+    test(
+      'no retry, model request or echoed history on injection failure',
+      () async {
+        for (final code in [-32601, -32602]) {
+          final wire = _FakeCodexSession(
+            replyFor: (r) => switch (r['method']) {
+              'thread/start' => {'result': fresh},
+              'thread/inject_items' => {
+                'error': {'code': code, 'message': messages.first.text},
+              },
+              _ => {'result': {}},
+            },
+          );
+          final client = await open(wire);
+          await expectLater(
+            client.createRepairedThread(
+              sourceThreadId: 'source',
+              cwd: '/project',
+              messages: messages,
+            ),
+            throwsA(
+              allOf(
+                code == -32601 ? isA<UnsupportedError>() : isA<StateError>(),
+                predicate<Object>(
+                  (error) => !error.toString().contains(messages.first.text),
+                ),
+              ),
+            ),
+          );
+          expect(calls(wire).map((r) => r['method']), [
+            'thread/start',
+            'thread/inject_items',
+          ]);
+        }
+      },
+    );
+  });
+
   group('history edit', () {
     Future<CodexAgentClient> open(_FakeCodexSession session) async {
       final client = CodexAgentClient(sessionOpener: (_, _) async => session);

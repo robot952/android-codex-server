@@ -14,6 +14,8 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../app/app_controller.dart';
 import '../agent/codex_protocol.dart' show codexMaxMcpToolImageBytes;
+import '../agent/codex_retry_reason.dart' show isMissingPreviousResponse;
+import '../agent/codex_turn_notice.dart' show isCodexFailure;
 import '../domain/conversation_deep_link.dart';
 import '../domain/models.dart';
 import '../platform/local_file_exporter.dart';
@@ -215,6 +217,15 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
       );
     }
 
+    final showRepair =
+        state.screen == AppScreen.work &&
+        state.activeAgent == AgentKind.codex &&
+        !readOnly;
+    final canRepair =
+        showRepair &&
+        _editingMessage == null &&
+        !_preparingAttachments &&
+        controller.canRepairActiveThread;
     final page = Scaffold(
       resizeToAvoidBottomInset: false,
       appBar: AppBar(
@@ -308,6 +319,20 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                       label: '复制',
                       submenu: true,
                       allowReadOnly: readOnly,
+                    ),
+                  ),
+                if (showRepair)
+                  PopupMenuItem(
+                    value: 'repair',
+                    enabled: canRepair,
+                    height: 48,
+                    padding: EdgeInsets.zero,
+                    child: Opacity(
+                      opacity: canRepair ? 1 : 0.45,
+                      child: const _WorkPopupMenuRow(
+                        icon: Icons.healing_outlined,
+                        label: '修复对话',
+                      ),
                     ),
                   ),
                 if (!readOnly &&
@@ -406,6 +431,9 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
                   onCopyAtTurn: (turnId) => _copyTurnReply(controller, turnId),
                   canForkAtTurn: controller.canForkAtTurn,
                   onForkAtTurn: (turnId) => _confirmFork(controller, turnId),
+                  onRepair: canRepair
+                      ? () => _confirmRepair(state, controller)
+                      : null,
                   controller: _scrollController,
                   onOpenImage: (path, {fileName}) =>
                       _openRemoteImage(path, fileName: fileName),
@@ -510,6 +538,8 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     switch (action) {
       case 'rename':
         await _showRenameDialog(state, controller);
+      case 'repair':
+        await _confirmRepair(state, controller);
       case 'archive':
         await _confirmArchive(state, controller);
       case 'goal':
@@ -742,6 +772,29 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     );
     text.dispose();
     if (name != null) await controller.renameActiveThread(name);
+  }
+
+  Future<void> _confirmRepair(
+    AppUiState source,
+    AppController controller,
+  ) async {
+    bool available() =>
+        _onConversation(source) &&
+        _editingMessage == null &&
+        !_preparingAttachments &&
+        controller.canRepairActiveThread;
+    if (!available()) return;
+    final confirmed = await _confirm(
+      title: '修复对话？',
+      message:
+          '在同一工作目录新建对话，用最近的可读消息作为背景（最多 120 条，共 6 万字符以内）。'
+          '不带入旧的上游状态和附件。\n\n'
+          '原对话和文件保持不变。查看旧消息时，请打开原对话。\n\n'
+          '如果上一轮失败，提问会预填到输入框，不会自动发送。发送第一条新消息后，新对话才会保存到列表。',
+      confirmLabel: '确认修复',
+      scrollable: true,
+    );
+    if (confirmed && available()) await controller.repairActiveThread();
   }
 
   Future<void> _confirmArchive(
@@ -1009,12 +1062,14 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
     required String message,
     required String confirmLabel,
     bool destructive = false,
+    bool scrollable = false,
     IconData? icon,
   }) async {
     final result = await showDialog<bool>(
       context: context,
       builder: (context) => _ThreadMutationRouteGuard(
         child: AlertDialog(
+          scrollable: scrollable,
           icon: icon == null ? null : Icon(icon),
           title: Text(title),
           content: Text(message),
@@ -2861,6 +2916,7 @@ class _Transcript extends StatelessWidget {
     required this.onCopyAtTurn,
     required this.canForkAtTurn,
     required this.onForkAtTurn,
+    required this.onRepair,
     required this.controller,
     required this.onOpenImage,
     required this.imageLoadingPath,
@@ -2896,6 +2952,7 @@ class _Transcript extends StatelessWidget {
   final ValueChanged<String> onCopyAtTurn;
   final bool Function(String) canForkAtTurn;
   final ValueChanged<String> onForkAtTurn;
+  final VoidCallback? onRepair;
   final ScrollController controller;
   final _OpenRemoteImage onOpenImage;
   final String? imageLoadingPath;
@@ -3004,6 +3061,12 @@ class _Transcript extends StatelessWidget {
       ],
     );
 
+    final lastRow = rows.lastOrNull;
+    final showRepair =
+        onRepair != null &&
+        lastRow is TimelineEntryRenderRow &&
+        isCodexFailure(lastRow.entry) &&
+        isMissingPreviousResponse(lastRow.entry.text);
     final trailingItems = <Widget>[];
     if (state.aggregateDiff.trim().isNotEmpty) {
       final aggregate = FileChange(
@@ -3091,6 +3154,19 @@ class _Transcript extends StatelessWidget {
                                 ? null
                                 : buildActions(leadingId),
                           ),
+                          if (showRepair && sourceIndex == rows.length - 1)
+                            Align(
+                              alignment: Alignment.centerLeft,
+                              child: OutlinedButton.icon(
+                                key: const Key('repair-conversation-shortcut'),
+                                onPressed: onRepair,
+                                icon: const Icon(
+                                  Icons.healing_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('修复对话'),
+                              ),
+                            ),
                           if (turnId != null && !isOutgoing(sourceIndex + 1))
                             Align(
                               alignment: Alignment.centerLeft,
