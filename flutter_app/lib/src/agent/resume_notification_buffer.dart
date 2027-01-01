@@ -1,5 +1,6 @@
 import '../domain/models.dart';
 import 'codex_protocol.dart';
+import 'codex_turn_notice.dart';
 
 /// Holds notifications for one thread while its resume snapshot is loading.
 ///
@@ -85,7 +86,17 @@ final class ResumeNotificationBuffer {
         .map((event) => event.notification)
         .toList(growable: false);
     final completedAuthoritativeKeys = <_TimelineKey>{};
-    for (final notification in buffered) {
+    // A reply already present in the snapshot won't be replayed. Record its
+    // wire position first so an earlier retry cannot reappear on its own.
+    final lastOutputByTurn = <String, int>{};
+    for (final (index, notification) in buffered.indexed) {
+      if (isCodexModelOutput(notification.method, notification.params)) {
+        final turnId = _string(notification.params, const [
+          'turnId',
+          'turn_id',
+        ]);
+        if (turnId.isNotEmpty) lastOutputByTurn[turnId] = index;
+      }
       if (notification.method != 'item/completed') continue;
       final key = _itemKey(notification);
       if (key != null &&
@@ -125,7 +136,15 @@ final class ResumeNotificationBuffer {
     }
 
     final replay = <CodexRpcNotification>[];
-    for (final notification in buffered) {
+    for (final (index, notification) in buffered.indexed) {
+      if (notification.method == 'error' &&
+          notification.params['willRetry'] == true) {
+        final turnId = _string(notification.params, const [
+          'turnId',
+          'turn_id',
+        ]);
+        if ((lastOutputByTurn[turnId] ?? -1) > index) continue;
+      }
       final key = _deltaKey(notification);
       if (key != null && completedAuthoritativeKeys.contains(key.timelineKey)) {
         continue;

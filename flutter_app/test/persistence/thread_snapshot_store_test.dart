@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
+import 'package:codex_remote/src/agent/codex_turn_notice.dart';
 import 'package:codex_remote/src/agent/thread_session_cache.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:codex_remote/src/persistence/thread_snapshot_store.dart';
@@ -61,6 +62,23 @@ void main() {
   tearDown(() async {
     await directory.delete(recursive: true);
   });
+
+  test(
+    'transient retries stay in memory while final errors survive restart',
+    () async {
+      final failure = codexTurnNotice('previous', 'HTTP 503', retry: false);
+      await store().write(
+        'scope',
+        ThreadSessionSnapshot(
+          thread: snapshot().thread,
+          timeline: [failure, codexTurnNotice('current', '1/5', retry: true)],
+          savedAtEpochMillis: now,
+        ),
+      );
+      final restored = await store().read('scope', 'thread');
+      expect(restored!.timeline.single, failure);
+    },
+  );
 
   test(
     'distinguishes a complete history from unverified cursorless previews',

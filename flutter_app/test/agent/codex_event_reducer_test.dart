@@ -1,5 +1,6 @@
 import 'package:codex_remote/src/agent/codex_event_reducer.dart';
 import 'package:codex_remote/src/agent/codex_protocol.dart';
+import 'package:codex_remote/src/agent/codex_turn_notice.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -390,6 +391,169 @@ void main() {
       expect(state.turnTiming?.completedAtMillis, 500);
     },
   );
+
+  group('turn-scoped retry notices', () {
+    final active = _state().copyWith(running: true, activeTurnId: 'turn-1');
+    CodexRpcNotification retry({String turn = 'turn-1', int count = 1}) =>
+        _notification('error', {
+          'threadId': 'thread-1',
+          'turnId': turn,
+          'willRetry': true,
+          'error': {
+            'message': 'Reconnecting... $count/5',
+            'additionalDetails':
+                'unexpected status 503, url: https://fixture.invalid/private',
+          },
+        });
+    test(
+      'shows first cause, updates one row and ignores unrelated activity',
+      () {
+        final first = reduceCodexNotification(active, retry());
+        final row = first.timeline.single;
+        expect(row.text, '正在重连 1/5\nHTTP 503 · 服务暂时不可用');
+        expect(row.turnId, 'turn-1');
+        expect(first.error, isNull);
+        final second = reduceCodexNotification(first, retry(count: 2));
+        expect(second.timeline.single.id, row.id);
+        expect(second.timeline.single.text, contains('2/5'));
+        expect(
+          reduceCodexNotification(second, retry(turn: 'older')),
+          same(second),
+        );
+        final unrelated = reduceCodexNotification(
+          second,
+          _notification('item/agentMessage/delta', {
+            'threadId': 'thread-1',
+            'turnId': 'other',
+            'itemId': 'old',
+            'delta': 'old',
+          }),
+        );
+        expect(unrelated.timeline.where(isCodexRetry), hasLength(1));
+        final recovered = reduceCodexNotification(
+          unrelated,
+          _notification('item/reasoning/textDelta', {
+            'threadId': 'thread-1',
+            'turnId': 'turn-1',
+            'itemId': 'r',
+            'delta': 'next',
+          }),
+        );
+        expect(recovered.timeline.where(isCodexRetry), isEmpty);
+        expect(recovered.running, isTrue);
+      },
+    );
+
+    test(
+      'missing cause is explicit, stop and completion clear a transient retry',
+      () {
+        final waiting = reduceCodexNotification(
+          active,
+          _notification('error', {
+            'threadId': 'thread-1',
+            'turnId': 'turn-1',
+            'willRetry': true,
+            'error': {'message': 'Reconnecting... 1/3'},
+          }),
+        );
+        expect(waiting.timeline.single.text, '正在重连 1/3\n上游暂未提供具体原因');
+        for (final done in [
+          settleActiveTurnLocally(
+            waiting,
+            threadId: 'thread-1',
+            turnId: 'turn-1',
+            stopped: true,
+          ),
+          reduceCodexNotification(
+            waiting,
+            _notification('turn/completed', {
+              'threadId': 'thread-1',
+              'turn': {'id': 'turn-1', 'status': 'completed'},
+            }),
+          ),
+          reduceCodexNotification(
+            waiting,
+            _notification('thread/status/changed', {
+              'threadId': 'thread-1',
+              'status': 'idle',
+            }),
+          ),
+        ]) {
+          expect(done.timeline, isEmpty);
+          expect(reduceCodexNotification(done, retry()).timeline, isEmpty);
+        }
+      },
+    );
+
+    test(
+      'a failed snapshot and live terminal events agree without duplicate errors',
+      () {
+        const error = {
+          'message':
+              'unexpected status 503, url: https://fixture.invalid/private',
+        };
+        const turn = {
+          'id': 'turn-1',
+          'status': 'failed',
+          'error': error,
+          'items': [
+            {'id': 'answer', 'type': 'agentMessage', 'text': 'partial'},
+          ],
+        };
+        final history = CodexPayloadParser.parseTurnsPage({
+          'data': [turn],
+        }).timeline;
+        expect(history.first.text, 'partial');
+        expect(history.last.text, 'HTTP 503 · 服务暂时不可用');
+        final waiting = reduceCodexNotification(active, retry());
+        final failed = reduceCodexNotification(
+          waiting,
+          _notification('error', {
+            'threadId': 'thread-1',
+            'turnId': 'turn-1',
+            'willRetry': false,
+            'error': error,
+          }),
+        );
+        for (final current in [waiting, failed]) {
+          final done = reduceCodexNotification(
+            current,
+            _notification('turn/completed', {
+              'threadId': 'thread-1',
+              'turn': turn,
+            }),
+          );
+          expect(done.timeline.single, history.last);
+          expect(done.running, isFalse);
+          expect(done.error, history.last.text);
+          expect(
+            restoreCodexTurnNotices(history, done.timeline, null),
+            history,
+          );
+          expect(restoreCodexTurnNotices([], done.timeline, null), isEmpty);
+        }
+      },
+    );
+
+    test('stale retries do not survive new output or another active turn', () {
+      final waiting = reduceCodexNotification(active, retry());
+      const answer = TimelineEntry(
+        id: 'answer',
+        kind: TimelineKind.agentMessage,
+        turnId: 'turn-1',
+        text: 'continued',
+      );
+      expect(restoreCodexTurnNotices([answer], waiting.timeline, 'turn-1'), [
+        answer,
+      ]);
+      for (final id in ['turn-2', null]) {
+        expect(
+          restoreCodexTurnNotices(waiting.timeline, waiting.timeline, id),
+          isEmpty,
+        );
+      }
+    });
+  });
 
   test('retrying errors and warnings keep the current turn running', () {
     for (final params in <Map<String, Object?>>[

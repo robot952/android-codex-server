@@ -18,6 +18,7 @@ import '../agent/open_code_bootstrap.dart';
 import '../agent/claude_code_bootstrap.dart';
 import '../agent/codex_event_reducer.dart';
 import '../agent/codex_protocol.dart';
+import '../agent/codex_turn_notice.dart';
 import '../agent/remote_agent_client.dart';
 import '../agent/remote_bootstrap.dart';
 import '../agent/remote_version_catalog.dart';
@@ -6254,7 +6255,14 @@ class AppController extends StateNotifier<AppUiState> {
       activeThread: resolvedThread,
       activeAgentName: resolvedAgentName,
       activeGoal: sameInitialThread ? initialSnapshot!.activeGoal : activeGoal,
-      timeline: timeline,
+      timeline: key.agent == AgentKind.codex && !loading
+          ? restoreCodexTurnNotices(
+              timeline,
+              _threadCaches[key]?.getStale(snapshot.thread.id)?.timeline ??
+                  const [],
+              running ? activeTurnId : null,
+            )
+          : timeline,
       olderTurnsLoading: false,
       olderTurnsCursor: history.length == snapshot.timeline.length
           ? snapshot.nextTurnsCursor

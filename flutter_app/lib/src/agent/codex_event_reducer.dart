@@ -1,5 +1,6 @@
 import '../domain/models.dart';
 import 'codex_protocol.dart';
+import 'codex_turn_notice.dart';
 import 'provider_transport_notice.dart';
 
 AppUiState settleActiveTurnLocally(
@@ -44,6 +45,7 @@ AppUiState settleActiveTurnLocally(
         ? activeThread!.copyWith(status: 'idle', activeTurnId: null)
         : activeThread,
     activeTurnId: null,
+    timeline: clearCodexRetry(next.timeline),
     running: false,
     submitting: false,
     turnTiming: completedTiming,
@@ -106,17 +108,33 @@ AppUiState reduceCodexNotification(
     return next;
   }
 
-  if (appliesToActive &&
-      (method.endsWith('/delta') ||
-          method.endsWith('Delta') ||
-          method.endsWith('PartAdded')) &&
-      state.timeline.any(
-        (entry) =>
-            entry.detailsItemId.isNotEmpty &&
-            entry.detailsItemId == params['itemId'] &&
-            entry.turnId == _turnId(params),
-      )) {
-    return state;
+  final deltaEvent =
+      method.endsWith('/delta') ||
+      method.endsWith('Delta') ||
+      method.endsWith('PartAdded');
+  final modelOutput = isCodexModelOutput(method, params);
+  if (appliesToActive && (deltaEvent || modelOutput)) {
+    final turnId = _turnId(params);
+    final outputTurn = turnId.isEmpty ? state.activeTurnId : turnId;
+    // Use the existing projection check to avoid a second timeline scan
+    // for each streamed token.
+    var recovered = false;
+    for (final entry in state.timeline) {
+      if (deltaEvent &&
+          entry.detailsItemId.isNotEmpty &&
+          entry.detailsItemId == params['itemId'] &&
+          entry.turnId == turnId) {
+        return state;
+      }
+      if (modelOutput && isCodexRetry(entry) && entry.turnId == outputTurn) {
+        recovered = true;
+      }
+    }
+    if (recovered) {
+      state = state.copyWith(
+        timeline: clearCodexRetry(state.timeline, turnId: outputTurn),
+      );
+    }
   }
   switch (method) {
     case 'turn/started':
@@ -152,6 +170,10 @@ AppUiState reduceCodexNotification(
         'reasoning_effort',
       ]);
       next = next.copyWith(
+        timeline:
+            resolvedTurnId.isNotEmpty && resolvedTurnId != state.activeTurnId
+            ? clearCodexRetry(next.timeline)
+            : next.timeline,
         activeTurnId: resolvedTurnId.isEmpty
             ? next.activeTurnId
             : resolvedTurnId,
@@ -230,10 +252,9 @@ AppUiState reduceCodexNotification(
           : (state.activeTurnId ?? '');
       var next = updateRuntime(state, status: 'idle', activeTurnId: null);
       if (!appliesToActive) return next;
-      final errorObject = _map(turn?['error']);
-      final error = _string(errorObject, const [
-        'message',
-      ]).ifEmpty(() => _string(turn, const ['error']));
+      final error = turn?['error'] == null
+          ? ''
+          : codexTurnErrorText(turn!, retry: false);
       next = settleActiveTurnLocally(
         next,
         threadId: activeThreadId ?? threadId,
@@ -241,9 +262,18 @@ AppUiState reduceCodexNotification(
         stopped: _isStoppedStatus(turnStatus),
         nowMillis: now,
       );
-      return recordTurnStatus(
-        next.copyWith(error: error.isEmpty ? next.error : error),
-      );
+      next = recordTurnStatus(next);
+      if (turnStatus == 'failed' &&
+          error.isNotEmpty &&
+          resolvedTurnId.isNotEmpty) {
+        next = next.copyWith(
+          timeline: putCodexTurnNotice(
+            next.timeline,
+            codexTurnNotice(resolvedTurnId, error, retry: false),
+          ),
+        );
+      }
+      return error.isEmpty ? next : next.copyWith(error: error);
 
     case 'thread/status/changed':
       if (threadId.isEmpty) return state;
@@ -295,6 +325,9 @@ AppUiState reduceCodexNotification(
               stopped: _isStoppedStatus(status),
             );
       return next.copyWith(
+        timeline: status != 'active' || turnId != previousActiveTurnId
+            ? clearCodexRetry(next.timeline)
+            : next.timeline,
         running: status == 'active',
         activeTurnId: turnId,
         turnTiming: timing,
@@ -574,16 +607,25 @@ AppUiState reduceCodexNotification(
       );
 
     case 'error' || 'warning' || 'deprecationNotice' || 'guardianWarning':
-      final message = _string(params, const [
-        'message',
-        'error',
-      ]).ifEmpty(() => _string(_map(params['error']), const ['message']));
-      if (message.isEmpty || !appliesToActive) return state;
-      if (isLateSettledEvent()) return state;
+      if (!appliesToActive || isLateSettledEvent()) return state;
+      final retry = method == 'error' && params['willRetry'] == true;
       final terminalError = method == 'error' && params['willRetry'] == false;
+      final message = retry || terminalError
+          ? codexTurnErrorText(params, retry: retry)
+          : _string(params, const [
+              'message',
+              'error',
+            ]).ifEmpty(() => _string(_map(params['error']), const ['message']));
+      if (message.isEmpty) return state;
       final eventTurnId = _turnId(params).trim();
       final currentTurnId = state.activeTurnId?.trim() ?? '';
-      if (terminalError &&
+      if (retry &&
+          currentTurnId.isEmpty &&
+          !state.running &&
+          !state.submitting) {
+        return state;
+      }
+      if ((retry || terminalError) &&
           eventTurnId.isNotEmpty &&
           currentTurnId.isNotEmpty &&
           eventTurnId != currentTurnId) {
@@ -595,19 +637,27 @@ AppUiState reduceCodexNotification(
         // conversation content and must not look like a user-visible error.
         return state;
       }
+      final noticeTurn = retry && eventTurnId.isEmpty
+          ? currentTurnId
+          : eventTurnId;
       final next = state.copyWith(
-        timeline: [
-          ...state.timeline,
-          TimelineEntry(
-            id: 'notice-${now.toString()}',
-            kind: TimelineKind.notice,
-            text: _bounded(
-              message,
-              codexMaxTimelineTextChars,
-              codexTextTruncationMarker,
-            ),
-          ),
-        ],
+        timeline: retry || (terminalError && noticeTurn.isNotEmpty)
+            ? putCodexTurnNotice(
+                state.timeline,
+                codexTurnNotice(noticeTurn, message, retry: retry),
+              )
+            : [
+                ...state.timeline,
+                TimelineEntry(
+                  id: 'notice-${now.toString()}',
+                  kind: TimelineKind.notice,
+                  text: _bounded(
+                    message,
+                    codexMaxTimelineTextChars,
+                    codexTextTruncationMarker,
+                  ),
+                ),
+              ],
       );
       if (!terminalError ||
           currentTurnId.isEmpty ||

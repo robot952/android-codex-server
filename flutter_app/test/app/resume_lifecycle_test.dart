@@ -2950,6 +2950,122 @@ void main() {
     },
   );
 
+  for (final view in ['items', 'full']) {
+    test(
+      'reopening $view history keeps the latest retry and final error',
+      () async {
+        final agent = _ResumeAgent(threads: const [_threadAActive, _threadB]);
+        final controller = (await _createHarness(agent)).controller;
+        const question = TimelineEntry(
+          id: 'question',
+          kind: TimelineKind.userMessage,
+          text: 'test',
+          turnId: 'turn-a',
+          turnStatus: 'inProgress',
+        );
+        const failure = 'Upstream request failed: HTTP 400';
+        Iterable<TimelineEntry> notices() => controller.state.timeline.where(
+          (row) => row.kind == TimelineKind.notice,
+        );
+        Future<void> open(AgentThread thread, List<TimelineEntry> rows) async {
+          final resume = agent.gateNextResume(thread.id);
+          final calls = agent.resumeCalls.length;
+          controller.openThread(thread);
+          await _waitUntil(() => agent.resumeCalls.length > calls);
+          // Thread history does not include live error notifications.
+          resume.complete(
+            AgentSession(
+              thread: thread,
+              timeline: rows,
+              turnIds: const ['turn-a'],
+              itemsView: view,
+            ),
+          );
+          await _waitUntil(() => !controller.state.loading);
+        }
+
+        void retry(int attempt, int status) {
+          agent.emit(
+            _notificationWithParams('error', {
+              'threadId': _threadA.id,
+              'turnId': 'turn-a',
+              'willRetry': true,
+              'error': {
+                'message': 'Reconnecting... $attempt/5',
+                'codexErrorInfo': {
+                  'responseStreamConnectionFailed': {'httpStatusCode': status},
+                },
+              },
+            }),
+          );
+        }
+
+        await open(_threadAActive, [question]);
+        retry(1, 502);
+        await _drainAsyncWork();
+        expect(notices(), hasLength(1));
+        expect(notices().single.text, contains('1/5'));
+        controller.backToThreadList();
+        retry(2, 503);
+        await _drainAsyncWork();
+        expect(controller.state.screen, AppScreen.threads);
+        expect(controller.state.timeline, isEmpty);
+
+        await open(_threadAActive, [question]);
+        expect(controller.state.running, isTrue);
+        expect(controller.state.error, isNull);
+        expect(notices(), hasLength(1));
+        final retryNotice = notices().single;
+        expect(retryNotice.turnId, 'turn-a');
+        expect(retryNotice.text, contains('2/5'));
+        expect(retryNotice.text, contains('HTTP 503'));
+        expect(retryNotice.text, isNot(contains('HTTP 502')));
+        agent.emit(
+          _notification(
+            'item/agentMessage/delta',
+            threadId: _threadA.id,
+            turnId: 'turn-a',
+            itemId: 'reply',
+            delta: 'response started',
+          ),
+        );
+        await _drainAsyncWork();
+        expect(notices(), isEmpty);
+        expect(controller.state.timeline.last.text, 'response started');
+
+        retry(1, 502);
+        agent.emit(
+          _notificationWithParams('error', {
+            'threadId': _threadA.id,
+            'turnId': 'turn-a',
+            'willRetry': false,
+            'error': {'message': failure},
+          }),
+        );
+        await _drainAsyncWork();
+        expect(controller.state.running, isFalse);
+        expect(notices(), hasLength(1));
+        expect(notices().single.text, failure);
+        agent.threads = const [_threadA, _threadB];
+        controller.backToThreadList();
+        await open(_threadA, [
+          question.copyWith(turnStatus: 'failed'),
+          const TimelineEntry(
+            id: 'reply',
+            kind: TimelineKind.agentMessage,
+            text: 'response started',
+            turnId: 'turn-a',
+            turnStatus: 'failed',
+          ),
+        ]);
+        expect(controller.state.running, isFalse);
+        expect(notices(), hasLength(1));
+        expect(notices().single.turnId, 'turn-a');
+        expect(notices().single.text, failure);
+      },
+    );
+  }
+
   test('re-entering keeps an active command on the list', () async {
     final agent = _ResumeAgent(threads: const [_threadAActive, _threadB]);
     final harness = await _createHarness(agent);

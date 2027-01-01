@@ -12,6 +12,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:pointycastle/export.dart';
 import 'package:synchronized/synchronized.dart';
 
+import '../agent/codex_turn_notice.dart';
 import '../agent/thread_session_cache.dart';
 import '../domain/models.dart';
 
@@ -576,6 +577,7 @@ Map<String, Object?> _snapshotJson(ThreadSessionSnapshot snapshot) => {
     // Ownership is connection-local and deliberately not persisted.
   },
   'timeline': snapshot.timeline
+      .where((entry) => !isCodexRetry(entry))
       .map(
         (entry) => {
           'id': entry.id,

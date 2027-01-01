@@ -99,6 +99,65 @@ void main() {
       expect(replay, isEmpty);
     });
 
+    test('snapshot-covered output still supersedes an earlier retry', () {
+      final buffer = ResumeNotificationBuffer(threadId: 'thread', generation: 7)
+        ..offer(_retry('turn', 8))
+        ..offer(
+          _delta('item/agentMessage/delta', 'turn', 'agent', 'A', sequence: 9),
+        );
+
+      final replay = buffer.drain(const [
+        TimelineEntry(
+          id: 'agent',
+          kind: TimelineKind.agentMessage,
+          text: 'preA',
+          turnId: 'turn',
+          turnStatus: 'inProgress',
+        ),
+      ], snapshotSequence: 10);
+
+      expect(replay, isEmpty);
+    });
+
+    test('keeps later retries, unrelated turns and terminal errors', () {
+      final unrelated = _retry('other', 1);
+      final terminal = _notification('error', {
+        'threadId': 'thread',
+        'turnId': 'turn',
+        'willRetry': false,
+        'error': {'message': 'Upstream request failed'},
+      }, sequence: 2);
+      final reply = _delta(
+        'item/agentMessage/delta',
+        'turn',
+        'agent',
+        'A',
+        sequence: 4,
+      );
+      final latest = _retry('turn', 5);
+      final command = _delta(
+        'item/commandExecution/outputDelta',
+        'turn',
+        'cmd',
+        'X',
+        sequence: 6,
+      );
+      final buffer = ResumeNotificationBuffer(threadId: 'thread', generation: 7)
+        ..offer(unrelated)
+        ..offer(terminal)
+        ..offer(_retry('turn', 3))
+        ..offer(reply)
+        ..offer(latest)
+        ..offer(command)
+        ..offer(
+          _delta('item/agentMessage/delta', 'turn', 'agent', '', sequence: 7),
+        );
+
+      final replay = buffer.drain(const [], snapshotSequence: 3);
+
+      expect(replay.map((event) => event.sequence), [1, 2, 4, 5, 6]);
+    });
+
     test('keeps turn and kind identities separate', () {
       final buffer = ResumeNotificationBuffer(threadId: 'thread', generation: 7)
         ..offer(
@@ -380,6 +439,14 @@ void main() {
     });
   });
 }
+
+CodexRpcNotification _retry(String turnId, int sequence) =>
+    _notification('error', {
+      'threadId': 'thread',
+      'turnId': turnId,
+      'willRetry': true,
+      'error': {'message': 'Reconnecting... 1/5'},
+    }, sequence: sequence);
 
 CodexRpcNotification _delta(
   String method,

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../domain/models.dart';
+import 'codex_turn_notice.dart';
 
 /// Payload limits mirror the bounds used by the legacy Kotlin adapter.  They
 /// apply to values retained by the domain model, rather than changing the
@@ -1542,6 +1543,23 @@ abstract final class CodexPayloadParser {
         'id',
         'turnId',
       ], marker: '');
+      // A failed turn may have no final assistant item. The error belongs
+      // after its items, so add it first while walking newest to oldest.
+      if (turnId.isNotEmpty &&
+          turnStatus == 'failed' &&
+          turn['error'] != null) {
+        if (newestFirst.length == _maxTimelineEntries) {
+          droppedRows = true;
+          break;
+        }
+        newestFirst.add(
+          codexTurnNotice(
+            turnId,
+            codexTurnErrorText(turn, retry: false),
+            retry: false,
+          ),
+        );
+      }
       final rawItems = turn['items'];
       if (rawItems is! List) continue;
       for (final itemValue in rawItems.reversed.take(

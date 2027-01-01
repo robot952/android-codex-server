@@ -1,9 +1,44 @@
 import 'package:codex_remote/src/agent/codex_protocol.dart';
+import 'package:codex_remote/src/agent/codex_turn_notice.dart';
 import 'package:codex_remote/src/app/app_controller.dart';
 import 'package:codex_remote/src/domain/models.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test(
+    'a successful or resumed turn supersedes its cached terminal notice',
+    () {
+      const question = TimelineEntry(
+        id: 'q',
+        turnId: 'turn',
+        kind: TimelineKind.userMessage,
+        text: 'question',
+        turnStatus: 'failed',
+      );
+      final cached = [
+        question,
+        codexTurnNotice('turn', 'HTTP 503', retry: false),
+      ];
+      for (final status in ['completed', 'inProgress']) {
+        final refreshed = [question.copyWith(turnStatus: status)];
+        final merged = reconcileResumedTimeline(
+          cachedTimeline: cached,
+          cachedNextCursor: null,
+          refreshedTimeline: refreshed,
+          refreshedNextCursor: null,
+        );
+        expect(
+          restoreCodexTurnNotices(
+            merged.timeline,
+            cached,
+            status == 'inProgress' ? 'turn' : null,
+          ),
+          refreshed,
+        );
+      }
+    },
+  );
+
   test('an overlapping live tail cannot close an older item page', () {
     final rows = [
       for (var i = 0; i < 49; i++)
