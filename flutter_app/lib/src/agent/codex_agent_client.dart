@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:dartssh2/dartssh2.dart';
+import 'package:path/path.dart' as paths;
 
 import '../domain/models.dart';
 import '../platform/diagnostic_logger.dart' show sanitizeDiagnosticText;
@@ -396,6 +397,7 @@ class CodexAgentClient
         RemoteAgentSteerClient,
         RemoteAgentThreadCreateClient,
         RemoteAgentThreadRepairClient,
+        RemoteAgentOriginalRepairClient,
         RemoteAgentThreadForkClient,
         RemoteAgentThreadRevertClient,
         RemoteAgentApprovalClient,
@@ -600,6 +602,7 @@ class CodexAgentClient
   }
 
   int _reuseRevision = 0;
+  int _workRevision = 0;
 
   @override
   bool canReuseThread(String threadId, ApprovalMode approvalMode) =>
@@ -618,6 +621,26 @@ class CodexAgentClient
   @override
   bool get supportsForkAtTurn =>
       kind == AgentKind.codex && isConnected && _nativeForkAtTurn;
+
+  @override
+  bool get supportsOriginalRepair {
+    final command = _connectedProfile?.remoteCommand;
+    if (kind != AgentKind.codex ||
+        !isConnected ||
+        _lossEmitted ||
+        currentGeneration == null ||
+        useDurableTransport ||
+        _session is _WebSocketCodexSession) {
+      return false;
+    }
+    // Windows starts a private stdio process directly, ignoring the SSH command.
+    if (_connectedHostIsLocal) return _session is _RemoteProcessCodexSession;
+    return command != null &&
+        supportsCodexMetricsRelay(command) &&
+        RegExp(
+          r'''(?:^|\s)app-server(?:\s+(?:--stdio|--listen(?:\s+|=)(?:stdio://|'stdio://'|"stdio://")))?$''',
+        ).hasMatch(command.trim());
+  }
 
   @override
   bool get supportsRevertAtTurn =>
@@ -1647,6 +1670,138 @@ class CodexAgentClient
   }
 
   @override
+  Future<({String path, String cwd})> inspectRepairThread(
+    String threadId,
+  ) async {
+    if (!supportsOriginalRepair ||
+        threadId.isEmpty ||
+        threadId.trim() != threadId) {
+      throw StateError('当前连接或会话不支持原会话修复');
+    }
+    final scope = _requireScope();
+    final revision = _workRevision;
+    final invalid = StateError('无法确认 Codex 会话状态，请刷新后重试');
+    final busy = StateError('此 Codex 连接还有任务或待处理请求，请等待结束后重试');
+
+    void checkConnection() {
+      if (!scope.isCurrent || !supportsOriginalRepair) {
+        throw StateError('Codex 连接已更换，请重新检查原会话');
+      }
+      if (_serverRequests.isNotEmpty || revision != _workRevision) throw busy;
+    }
+
+    Future<Map> read(String method, Map<String, Object?> params) async {
+      checkConnection();
+      final CodexRpcResponse response;
+      try {
+        response = await _request(
+          scope.request(method, params: params),
+          timeout: threadRequestTimeout,
+        );
+      } catch (_) {
+        throw invalid;
+      }
+      checkConnection();
+      final result = response.result;
+      if (response.isError || result is! Map) throw invalid;
+      return result;
+    }
+
+    // Restarting this stdio server also detaches conversations not visible
+    // in the current UI. Require a complete, unambiguous loaded set.
+    final ids = <String>{};
+    final cursors = <String>{};
+    String? cursor;
+    do {
+      final page = await read('thread/loaded/list', {
+        'limit': 100,
+        'cursor': ?cursor,
+      });
+      final data = page['data'];
+      final next = page['nextCursor'];
+      if (data is! List || !page.containsKey('nextCursor')) throw invalid;
+      for (final id in data) {
+        if (id is! String || id.isEmpty || id.trim() != id || !ids.add(id)) {
+          throw invalid;
+        }
+      }
+      if (ids.length > 1024) throw invalid;
+      if (next == null) break;
+      if (next is! String ||
+          next.isEmpty ||
+          data.isEmpty ||
+          !cursors.add(next)) {
+        throw invalid;
+      }
+      cursor = next;
+    } while (true);
+    if (!ids.remove(threadId)) throw StateError('请先重新打开原会话，再进行修复');
+
+    Future<Map<String, Object?>> checkIdle(String id) async {
+      final result = await read('thread/read', {
+        'threadId': id,
+        'includeTurns': false,
+      });
+      final thread = result['thread'];
+      if (thread is! Map<String, Object?> || thread['id'] != id) throw invalid;
+      final status = thread['status'];
+      final turns = thread['turns'];
+      if (status is! Map ||
+          turns != null && (turns is! List || turns.isNotEmpty)) {
+        throw invalid;
+      }
+      if (status['type'] == 'active' ||
+          thread['activeTurnId'] != null ||
+          thread['active_turn_id'] != null) {
+        throw busy;
+      }
+      if (status['type'] == 'systemError') {
+        // 0.171 retains this status after previous_response_not_found.
+        // Verify the latest turn is terminal without fetching its contents.
+        final recent = await read('thread/turns/list', {
+          'threadId': id,
+          'limit': 1,
+          'sortDirection': 'desc',
+          'itemsView': 'notLoaded',
+        });
+        final data = recent['data'];
+        if (data is! List || data.length != 1) throw invalid;
+        final last = data.single;
+        if (last is! Map || last['status'] != 'failed') throw invalid;
+      } else if (status['type'] != 'idle') {
+        throw invalid;
+      }
+      return thread;
+    }
+
+    // Limit concurrent metadata requests, then check the target last.
+    final others = ids.toList();
+    for (var i = 0; i < others.length; i += 8) {
+      await Future.wait(others.skip(i).take(8).map(checkIdle));
+    }
+    final thread = await checkIdle(threadId);
+    checkConnection();
+    final path = thread['path'];
+    final cwd = thread['cwd'];
+    bool absolute(String value) =>
+        paths.posix.isAbsolute(value) ||
+        (_connectedHostIsLocal && paths.windows.isAbsolute(value));
+    if (thread['ephemeral'] != false ||
+        thread['canAcceptDirectInput'] != true ||
+        thread['parentThreadId'] != null ||
+        thread['attachedToThreadId'] != null ||
+        CodexPayloadParser.threadSource(thread) == 'subAgent' ||
+        path is! String ||
+        !absolute(path) ||
+        !path.endsWith('-$threadId.jsonl') ||
+        cwd is! String ||
+        !absolute(cwd)) {
+      throw StateError('仅支持可直接输入且已保存历史的 Codex 主会话');
+    }
+    return (path: path, cwd: cwd);
+  }
+
+  @override
   Future<AgentSession> createRepairedThread({
     required String sourceThreadId,
     required String cwd,
@@ -2293,7 +2448,17 @@ class CodexAgentClient
     if (scope == null || !scope.isCurrent) {
       throw StateError('${kind.label} 通道尚未连接');
     }
+    if (const {
+      'turn/start',
+      'turn/steer',
+      'thread/compact/start',
+    }.contains(request.method)) {
+      _workRevision++;
+    }
     final completer = Completer<CodexRpcResponse>();
+    // Disconnect may fail the pending response while its write is queued.
+    // Handle early errors even if the write itself fails before the await.
+    completer.future.ignore();
     _pending[request.id] = completer;
     try {
       await _write(request.encodeLine());
@@ -2610,6 +2775,14 @@ class CodexAgentClient
           pending.complete(message);
         }
       case CodexRpcNotification():
+        if (const {
+          'turn/started',
+          'thread/started',
+          'thread/status/changed',
+          'thread/closed',
+        }.contains(message.method)) {
+          _workRevision++;
+        }
         final params = message.params;
         final threadObject = params['thread'];
         final threadId =

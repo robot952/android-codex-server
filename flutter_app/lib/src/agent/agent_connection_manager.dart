@@ -644,6 +644,37 @@ class AgentConnectionManager {
     return session;
   }
 
+  bool supportsOriginalRepair(AgentConnectionKey key) {
+    final client = _entries[key]?.client;
+    return key.agent == AgentKind.codex &&
+        client != null &&
+        client.kind == AgentKind.codex &&
+        client.isConnected &&
+        client is RemoteAgentOriginalRepairClient &&
+        (client as RemoteAgentOriginalRepairClient).supportsOriginalRepair;
+  }
+
+  Future<({String path, String cwd})> inspectRepairThread(
+    AgentConnectionKey key,
+    String threadId,
+  ) async {
+    final entry = _requireConnected(key);
+    if (!supportsOriginalRepair(key)) {
+      throw StateError('当前 Codex 连接不支持原会话修复');
+    }
+    final generation = entry.generation;
+    final remote = remoteGeneration(key);
+    final result = await (entry.client as RemoteAgentOriginalRepairClient)
+        .inspectRepairThread(threadId);
+    if (!_isCurrent(key, entry) ||
+        entry.generation != generation ||
+        remoteGeneration(key) != remote ||
+        !supportsOriginalRepair(key)) {
+      throw StateError('Codex 连接已更换，请重新检查原会话');
+    }
+    return result;
+  }
+
   bool supportsForkAtTurn(AgentConnectionKey key) {
     final client = _entries[key]?.client;
     return key.agent == AgentKind.codex &&

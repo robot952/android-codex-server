@@ -5,6 +5,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:synchronized/synchronized.dart';
 
@@ -52,6 +53,7 @@ import '../ui/work_content.dart' show normalizeTimelineEntriesForDisplay;
 part 'app_controller_message_queue.dart';
 part 'app_controller_history_edit.dart';
 part 'app_controller_thread_repair.dart';
+part 'app_controller_original_repair.dart';
 part 'app_controller_thread_title.dart';
 
 typedef VersionCatalogState = ({
@@ -301,6 +303,7 @@ class AppController extends StateNotifier<AppUiState> {
   final Map<AgentConnectionKey, int> _sessionNavigationGenerations = {};
   final Set<AgentConnectionKey> _subAgentOpenStarting = {};
   final Set<AgentConnectionKey> _threadMutationLanes = {};
+  final Set<AgentConnectionKey> _repairingCodexConnections = {};
   final Set<String> _historyEdits = {};
   Map<String, TimelineEntry> _firstUserMessages = const {};
   List<TimelineEntry>? _forkStatusTimeline;
@@ -3262,6 +3265,15 @@ class AppController extends StateNotifier<AppUiState> {
   bool get canRepairActiveThread => !state.submitting && _repairSourceReady;
 
   Future<void> repairActiveThread() => _repairActiveThread();
+
+  String? get originalRepairBlockReason => _originalRepairBlockReason;
+
+  String? get historyRepairBlockReason => _historyRepairBlockReason;
+
+  Future<String?> reconnectActiveThread() => _repairOriginalThread(null);
+
+  Future<String?> rebuildActiveThread({bool restore = false}) =>
+      _repairOriginalThread(restore ? 'restore' : 'repair');
 
   bool get supportsActiveThreadFork {
     final profileId = state.selectedProfileId;
@@ -8285,7 +8297,11 @@ class AppController extends StateNotifier<AppUiState> {
         if (!_isConnectionRecoveryCurrent(profileId, revision)) return;
 
         final agentKeys = _retainedAgentConnections
-            .where((key) => key.profileId == profileId)
+            .where(
+              (key) =>
+                  key.profileId == profileId &&
+                  !_repairingCodexConnections.contains(key),
+            )
             .toList(growable: false);
         for (final key in agentKeys) {
           await _agents.connect(profile, key.agent);
@@ -8328,7 +8344,11 @@ class AppController extends StateNotifier<AppUiState> {
     }
     if (hostPhase != ConnectionPhase.connected) return false;
     return _retainedAgentConnections
-        .where((key) => key.profileId == profileId)
+        .where(
+          (key) =>
+              key.profileId == profileId &&
+              !_repairingCodexConnections.contains(key),
+        )
         .any(
           (key) =>
               _agents.states[key]?.phase == ConnectionPhase.disconnected ||
@@ -8561,6 +8581,8 @@ class AppController extends StateNotifier<AppUiState> {
           _retainedHostConnections.contains(key.profileId)) {
         _retainedAgentConnections.add(key);
       }
+      // A deliberate restart keeps the same navigation and owns reconnect.
+      if (_repairingCodexConnections.contains(key)) continue;
       final recoverableLoss =
           _retainedHostConnections.contains(key.profileId) &&
           _retainedAgentConnections.contains(key) &&
@@ -8629,6 +8651,7 @@ class AppController extends StateNotifier<AppUiState> {
           state = state.copyWith(diagnostic: message);
         }
       case RemoteAgentConnectionLost(:final message):
+        if (_repairingCodexConnections.contains(envelope.key)) return;
         _liveThreadSnapshots.removeWhere(
           (id, _) => id.startsWith(
             threadPreferenceKey(envelope.key.profileId, envelope.key.agent, ''),

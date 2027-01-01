@@ -101,6 +101,7 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
   bool _canScrollForward = false;
   bool _refreshing = false;
   bool _preparingAttachments = false;
+  bool _repairInProgress = false;
   int _attachmentSelectionGeneration = 0;
   int _copyIntent = 0;
   TimelineEntry? _editingMessage;
@@ -783,18 +784,63 @@ class _WorkScreenState extends ConsumerState<WorkScreen>
         _editingMessage == null &&
         !_preparingAttachments &&
         controller.canRepairActiveThread;
-    if (!available()) return;
-    final confirmed = await _confirm(
-      title: '修复对话？',
-      message:
-          '在同一工作目录新建对话，用最近的可读消息作为背景（最多 120 条，共 6 万字符以内）。'
-          '不带入旧的上游状态和附件。\n\n'
-          '原对话和文件保持不变。查看旧消息时，请打开原对话。\n\n'
-          '如果上一轮失败，提问会预填到输入框，不会自动发送。发送第一条新消息后，新对话才会保存到列表。',
-      confirmLabel: '确认修复',
-      scrollable: true,
-    );
-    if (confirmed && available()) await controller.repairActiveThread();
+    if (_repairInProgress || !available()) return;
+    _repairInProgress = true;
+    try {
+      final action = await showDialog<_RepairAction>(
+        context: context,
+        builder: (_) =>
+            const _ThreadMutationRouteGuard(child: _RepairOptionsDialog()),
+      );
+      if (action == null || !available()) return;
+      if (action == _RepairAction.newThread) {
+        final confirmed = await _confirm(
+          title: '新建对话恢复？',
+          message:
+              '在同一工作目录新建对话，用最近的可读消息作为背景（最多 120 条，共 6 万字符以内）。'
+              '不带入旧的上游状态和附件。\n\n'
+              '原对话和文件保持不变。查看旧消息时，请打开原对话。\n\n'
+              '如果上一轮失败，提问会预填到输入框，不会自动发送。发送第一条新消息后，新对话才会保存到列表。',
+          confirmLabel: '确认修复',
+          scrollable: true,
+        );
+        if (confirmed && available()) await controller.repairActiveThread();
+        return;
+      }
+      final reconnect = action == _RepairAction.reconnect;
+      final restore = action == _RepairAction.restore;
+      if (!reconnect) {
+        final confirmed = await _confirm(
+          title: restore ? '恢复上次备份？' : '原地修复对话？',
+          message: restore
+              ? '将当前会话还原到上次原地修复前的状态，旧的上游错误也可能再次出现。'
+                    '仅在修复后没有新增历史时可以恢复。\n\n不会自动重发消息。'
+              : '先在服务器上备份原记录，再解除最近一次文字压缩与旧响应 ID 的关联，'
+                    '让 Codex 重新读取已有摘要。保留原会话 ID、消息和附件记录，不会自动重发消息。\n\n'
+                    '仅支持部分 Linux 服务器和压缩格式。无法保证上游恢复。'
+                    '发送新消息等操作会新增历史，之后将不能直接恢复备份。',
+          confirmLabel: restore ? '确认恢复' : '确认原地修复',
+          destructive: true,
+          scrollable: true,
+        );
+        if (!confirmed || !available()) return;
+      }
+      final blocked = reconnect
+          ? controller.originalRepairBlockReason
+          : controller.historyRepairBlockReason;
+      if (blocked != null) {
+        if (mounted) _showNotice(context, blocked);
+        return;
+      }
+      final notice = reconnect
+          ? await controller.reconnectActiveThread()
+          : await controller.rebuildActiveThread(restore: restore);
+      if (notice != null && mounted && _onConversation(source)) {
+        _showNotice(context, notice);
+      }
+    } finally {
+      _repairInProgress = false;
+    }
   }
 
   Future<void> _confirmArchive(
@@ -6927,6 +6973,123 @@ class _ExternallyOwnedThreadBanner extends StatelessWidget {
       ),
     ),
   );
+}
+
+enum _RepairAction { reconnect, rebuild, newThread, restore }
+
+class _RepairOptionsDialog extends ConsumerWidget {
+  const _RepairOptionsDialog();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // A different Codex task can start while the dialog is open.
+    ref.watch(appControllerProvider);
+    final controller = ref.read(appControllerProvider.notifier);
+    final originalBlock = controller.originalRepairBlockReason;
+    final historyBlock = controller.historyRepairBlockReason;
+    final canRepair = controller.canRepairActiveThread;
+    final theme = Theme.of(context);
+    final reason = !canRepair
+        ? '请等待当前会话空闲并连接后再试。'
+        : originalBlock ?? historyBlock;
+
+    Widget option(
+      _RepairAction action,
+      IconData icon,
+      String title,
+      String detail, {
+      String? badge,
+      bool blocked = false,
+    }) {
+      final enabled = canRepair && !blocked;
+      return ListTile(
+        enabled: enabled,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        minLeadingWidth: 20,
+        horizontalTitleGap: 12,
+        titleAlignment: ListTileTitleAlignment.top,
+        leading: Icon(icon, size: 22),
+        title: Wrap(
+          spacing: 8,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(title),
+            if (badge != null)
+              Text(
+                badge,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: !enabled
+                      ? codexMuted
+                      : action == _RepairAction.reconnect
+                      ? codexGreen
+                      : codexAmber,
+                ),
+              ),
+          ],
+        ),
+        subtitle: Text(detail, style: theme.textTheme.bodySmall),
+        onTap: enabled ? () => Navigator.of(context).pop(action) : null,
+      );
+    }
+
+    return AlertDialog(
+      scrollable: true,
+      insetPadding: const EdgeInsets.all(16),
+      title: const Text('选择修复方式'),
+      contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      content: SizedBox(
+        width: 400,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (reason != null)
+              Padding(
+                padding: const EdgeInsets.all(8),
+                child: Text(reason, style: const TextStyle(color: codexAmber)),
+              ),
+            option(
+              _RepairAction.reconnect,
+              Icons.refresh,
+              '重新连接',
+              '重启本应用在当前服务器上的 Codex 连接。保留原会话，不修改历史，不自动重发消息。',
+              badge: '推荐',
+              blocked: originalBlock != null,
+            ),
+            option(
+              _RepairAction.rebuild,
+              Icons.build_outlined,
+              '原地修复',
+              '自动备份，解除旧响应 ID 的关联，保留原会话和历史消息。',
+              badge: '高级',
+              blocked: historyBlock != null,
+            ),
+            option(
+              _RepairAction.newThread,
+              Icons.add_comment_outlined,
+              '新建对话恢复',
+              '用最近的可读消息作为新对话的背景，保留原对话。',
+            ),
+            const Divider(),
+            TextButton.icon(
+              onPressed: !canRepair || historyBlock != null
+                  ? null
+                  : () => Navigator.of(context).pop(_RepairAction.restore),
+              style: TextButton.styleFrom(foregroundColor: codexMuted),
+              icon: const Icon(Icons.restore, size: 18),
+              label: const Text('恢复上次备份'),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('取消'),
+        ),
+      ],
+    );
+  }
 }
 
 /// Dismiss a conversation-scoped surface on navigation; writable actions also

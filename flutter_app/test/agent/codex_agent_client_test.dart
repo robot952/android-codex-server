@@ -337,6 +337,316 @@ void main() {
         .where((r) => !['initialize', 'initialized'].contains(r['method']))
         .toList();
 
+    group('original repair preflight', () {
+      const target = {
+        'id': 'source',
+        'path': '/sessions/rollout-date-source.jsonl',
+        'cwd': '/project',
+        'source': 'vscode',
+        'ephemeral': false,
+        'canAcceptDirectInput': true,
+        'status': {'type': 'idle'},
+        'turns': [],
+      };
+      const loaded = {
+        'data': ['source'],
+        'nextCursor': null,
+      };
+
+      test('checks every loaded thread and reads only metadata', () async {
+        final wire = _FakeCodexSession(
+          replyFor: (call) {
+            final params = call['params'] as Map?;
+            return {
+              'result': switch (call['method']) {
+                'thread/loaded/list' =>
+                  params!['cursor'] == null
+                      ? {
+                          'data': ['source'],
+                          'nextCursor': 'after-source',
+                        }
+                      : {
+                          'data': ['other'],
+                          'nextCursor': null,
+                        },
+                'thread/read' => {
+                  'thread': {...target, 'id': params!['threadId']},
+                },
+                _ => {},
+              },
+            };
+          },
+        );
+        final hosts = ServerConnectionManager(
+          clientFactory: _FakeCodexHost.new,
+        );
+        addTearDown(hosts.close);
+        final manager = AgentConnectionManager(
+          hosts,
+          clientFactory: (_) =>
+              CodexAgentClient(sessionOpener: (_, _) async => wire),
+        );
+        addTearDown(manager.close);
+        expect(manager.supportsOriginalRepair(key), isFalse);
+        await hosts.connect(profile);
+        await manager.connect(profile, AgentKind.codex);
+        expect(manager.supportsOriginalRepair(key), isTrue);
+        final result = await manager.inspectRepairThread(key, 'source');
+        expect(result, (path: target['path'], cwd: '/project'));
+        final requests = calls(wire);
+        expect(requests.map((r) => r['method']), [
+          'thread/loaded/list',
+          'thread/loaded/list',
+          'thread/read',
+          'thread/read',
+        ]);
+        expect(requests[1]['params']['cursor'], 'after-source');
+        expect(requests[2]['params'], {
+          'threadId': 'other',
+          'includeTurns': false,
+        });
+        expect(requests[3]['params'], {
+          'threadId': 'source',
+          'includeTurns': false,
+        });
+      });
+
+      test('local Windows stdio accepts absolute paths for a reload', () async {
+        const path = r'C:\sessions\rollout-date-source.jsonl';
+        const cwd = r'D:\my project';
+        final wire = _FakeCodexSession(
+          results: {
+            'thread/loaded/list': loaded,
+            'thread/read': {
+              'thread': {...target, 'path': path, 'cwd': cwd},
+            },
+          },
+        );
+        final client = CodexAgentClient();
+        addTearDown(client.close);
+        await client.connect(
+          profile.copyWith(remoteCommand: 'codex.exe app-server'),
+          _FakeLocalCodexHost(wire),
+        );
+        expect(client.supportsOriginalRepair, isTrue);
+        expect(await client.inspectRepairThread('source'), (
+          path: path,
+          cwd: cwd,
+        ));
+      });
+
+      test('systemError requires proof that the last turn failed', () async {
+        for (final status in ['failed', 'inProgress', 'unknown']) {
+          final wire = _FakeCodexSession(
+            results: {
+              'thread/loaded/list': loaded,
+              'thread/read': {
+                'thread': {
+                  ...target,
+                  'status': {'type': 'systemError'},
+                },
+              },
+              'thread/turns/list': {
+                'data': [
+                  {'id': 'turn', 'status': status},
+                ],
+              },
+            },
+          );
+          final client = await open(wire);
+          final result = client.inspectRepairThread('source');
+          if (status == 'failed') {
+            expect((await result).path, target['path']);
+          } else {
+            await expectLater(result, throwsStateError);
+          }
+          expect(calls(wire).last['params'], {
+            'threadId': 'source',
+            'limit': 1,
+            'sortDirection': 'desc',
+            'itemsView': 'notLoaded',
+          });
+        }
+      });
+
+      test(
+        'rejects busy or unverified threads, including offscreen tasks',
+        () async {
+          for (final change in <Map<String, Object?>>[
+            {'id': 'other'},
+            {'ephemeral': true},
+            {'canAcceptDirectInput': null},
+            {'canAcceptDirectInput': false},
+            {'parentThreadId': 'parent'},
+            {'attachedToThreadId': 'parent'},
+            {
+              'source': {'subAgent': 'other'},
+            },
+            {'path': '/sessions/rollout-date-other.jsonl'},
+            {'cwd': ''},
+            {'activeTurnId': 'turn'},
+            {
+              'turns': [
+                {'status': 'inProgress'},
+              ],
+            },
+            {
+              'status': {'type': 'notLoaded'},
+            },
+            {
+              'status': {'type': 'unknown'},
+            },
+            {'status': null},
+          ]) {
+            final wire = _FakeCodexSession(
+              results: {
+                'thread/loaded/list': loaded,
+                'thread/read': {
+                  'thread': {...target, ...change},
+                },
+              },
+            );
+            final client = await open(wire);
+            await expectLater(
+              client.inspectRepairThread('source'),
+              throwsStateError,
+              reason: change.toString(),
+            );
+          }
+          final wire = _FakeCodexSession(
+            results: {
+              'thread/loaded/list': {
+                'data': ['source', 'hidden'],
+                'nextCursor': null,
+              },
+              'thread/read': {
+                'thread': {
+                  'id': 'hidden',
+                  'status': {'type': 'active'},
+                },
+              },
+            },
+          );
+          final client = await open(wire);
+          await expectLater(
+            client.inspectRepairThread('source'),
+            throwsA(
+              isA<StateError>().having(
+                (e) => e.message,
+                'message',
+                contains('还有任务'),
+              ),
+            ),
+          );
+        },
+      );
+
+      test(
+        'refuses missing targets, ambiguous paging and raw RPC errors',
+        () async {
+          for (final response in [
+            {
+              'result': {'data': [], 'nextCursor': null},
+            },
+            {
+              'result': {
+                'data': ['source'],
+              },
+            },
+            {
+              'result': {
+                'data': ['source'],
+                'nextCursor': 'loop',
+              },
+            },
+            {
+              'result': {
+                'data': ['source', 42],
+                'nextCursor': null,
+              },
+            },
+            {
+              'error': {'code': -32603, 'message': 'private-fixture'},
+            },
+          ]) {
+            final wire = _FakeCodexSession(
+              replyFor: (call) => call['method'] == 'thread/loaded/list'
+                  ? response
+                  : {'result': {}},
+            );
+            final client = await open(wire);
+            await expectLater(
+              client.inspectRepairThread('source'),
+              throwsA(
+                isA<StateError>().having(
+                  (e) => e.message,
+                  'message',
+                  isNot(contains('private-fixture')),
+                ),
+              ),
+            );
+            expect(calls(wire).length, lessThanOrEqualTo(2));
+          }
+        },
+      );
+
+      test(
+        'rejects durable or custom launchers without touching their threads',
+        () async {
+          for (final command in [
+            'codex app-server --listen ws://127.0.0.1:8000',
+            'custom-bridge app-server',
+            'codex app-server',
+          ]) {
+            final wire = _FakeCodexSession();
+            final client = CodexAgentClient(
+              sessionOpener: (_, _) async => wire,
+              useDurableTransport: command == 'codex app-server',
+            );
+            addTearDown(client.close);
+            await client.connect(
+              profile.copyWith(remoteCommand: command),
+              _FakeCodexHost(),
+            );
+            expect(client.supportsOriginalRepair, isFalse);
+            await expectLater(
+              client.inspectRepairThread('source'),
+              throwsStateError,
+            );
+            expect(calls(wire), isEmpty);
+          }
+        },
+      );
+
+      test(
+        'a turn starting or connection changing invalidates the inspection',
+        () async {
+          for (final disconnect in [false, true]) {
+            final wire = _FakeCodexSession(
+              results: {
+                'thread/loaded/list': loaded,
+                'thread/read': {'thread': target},
+              },
+            );
+            final client = await open(wire);
+            final pending = expectLater(
+              client.inspectRepairThread('source'),
+              throwsStateError,
+            );
+            if (disconnect) {
+              await client.disconnect();
+            } else {
+              wire.notify('turn/started', {
+                'threadId': 'other',
+                'turn': {'id': 'new'},
+              });
+            }
+            await pending;
+          }
+        },
+      );
+    });
+
     test(
       'creates an independent thread and imports only typed text once',
       () async {

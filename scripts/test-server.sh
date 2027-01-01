@@ -34,17 +34,22 @@ input_hash="$(workflow_repo_hash "$ROOT_DIR" \
     flutter_app/assets/codex-history-compat.cjs \
     flutter_app/assets/codex-history-proxy.cjs \
     flutter_app/assets/codex-history-relay.cjs \
+    flutter_app/assets/codex-thread-rebuild.py \
+    flutter_app/assets/codex-thread-repair.py \
     flutter_app/assets/opencode-bridge.cjs \
     scripts/test-codex-request-metrics.cjs \
     scripts/test-codex-history-compat.cjs \
     scripts/test-codex-history-proxy.cjs \
     scripts/test-codex-history-relay.cjs \
+    scripts/test-codex-thread-rebuild.py \
+    scripts/test-codex-thread-repair.py \
+    scripts/test-codex-thread-repair-live.cjs \
     scripts/test-opencode-usage-model.cjs \
     scripts/test-server.sh \
     scripts/workflow-lib.sh)"
 node_identity="$(node --version)"
-fingerprint="$(printf 'schema=1\ninputs=%s\nbash=%s\nnode=%s\n' \
-    "$input_hash" "${BASH_VERSION%%(*}" "$node_identity" | workflow_sha256)"
+fingerprint="$(printf 'schema=2\ninputs=%s\nbash=%s\nnode=%s\npython=%s\n' \
+    "$input_hash" "${BASH_VERSION%%(*}" "$node_identity" "$(python3 --version)" | workflow_sha256)"
 cache_dir="$(workflow_cache_dir "$ROOT_DIR")"
 stamp_path="$cache_dir/server-scripts.stamp"
 mkdir -p "$cache_dir"
@@ -66,6 +71,9 @@ node scripts/test-codex-request-metrics.cjs
 node scripts/test-codex-history-compat.cjs
 node scripts/test-codex-history-proxy.cjs
 node scripts/test-codex-history-relay.cjs
+python3 -I scripts/test-codex-thread-rebuild.py
+python3 -I scripts/test-codex-thread-repair.py
+node --check scripts/test-codex-thread-repair-live.cjs
 node scripts/test-opencode-usage-model.cjs
 
 workflow_write_stamp "$stamp_path" "$fingerprint"

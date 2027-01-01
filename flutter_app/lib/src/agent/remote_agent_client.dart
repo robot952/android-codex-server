@@ -266,6 +266,15 @@ abstract interface class RemoteAgentThreadRepairClient {
   });
 }
 
+/// Read-only preflight for reloading a conversation on an app-owned server.
+/// Implementations must reject busy or ambiguous sessions without relaying
+/// raw server errors (which may include private conversation data).
+abstract interface class RemoteAgentOriginalRepairClient {
+  bool get supportsOriginalRepair;
+
+  Future<({String path, String cwd})> inspectRepairThread(String threadId);
+}
+
 /// Atomic, inclusive fork at a server-defined turn boundary. Adapters must not
 /// emulate this by rolling back the source or by copying the visible timeline.
 abstract interface class RemoteAgentThreadForkClient {

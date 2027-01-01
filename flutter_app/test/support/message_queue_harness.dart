@@ -206,10 +206,12 @@ class QueueAgent extends Fake
 
 class QueueHarness {
   QueueHarness({
+    QueueHost? server,
     AgentKind kind = AgentKind.codex,
     QueueAgent Function(AgentKind)? clientFactory,
     StoredProfiles Function(StoredProfiles)? initialSettings,
-  }) : profile = ServerProfile(
+  }) : host = server ?? QueueHost(),
+       profile = ServerProfile(
          id: 'queue-profile',
          name: 'Queue fixture',
          host: 'fixture.invalid',
@@ -231,7 +233,7 @@ class QueueHarness {
     controller = AppController(store, hosts, agents);
   }
   final ServerProfile profile;
-  final host = QueueHost();
+  final QueueHost host;
   final clients = <AgentKind, QueueAgent>{};
   late final QueueStore store;
   late final ServerConnectionManager hosts;
